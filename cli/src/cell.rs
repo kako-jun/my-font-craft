@@ -1,4 +1,4 @@
-// セル切り出し + チェック欄解析 + 採用判定
+// セル切り出し + 「使わない」欄解析 + 採用判定
 use image::{RgbaImage, Rgba};
 use serde::{Serialize, Deserialize};
 use crate::layout;
@@ -6,21 +6,34 @@ use crate::layout;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-/// チェック欄の状態
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum CheckMark {
-    Check,  // ✓
-    Empty,  // 空欄
-}
+/// セルの字あり判定で、crop の外周から無視する幅の比率（片側）。
+/// crop は黒枠の内側のほぼ全体（13.4mm）なので、枠の消し残しが写りやすい外周 12%
+/// （約 1.6mm）は字の有無の判定から外す。中央の約 10mm 四方（黒枠内側の約 70%）で数える
+const INK_REGION_MARGIN_RATIO: f64 = 0.12;
 
 /// 1マスの解析結果
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SlotResult {
     pub cell_index: usize,   // 0=左, 1=右
+    /// 字がない（黒枠の内側にインクがない）
     pub is_empty: bool,
     pub black_ratio: f64,
-    pub check_mark: CheckMark,
-    pub check_density: f64,  // チェック欄の黒ピクセル密度（デバッグ用）
+    /// 「使わない」欄に書き込みがある（形は問わない）
+    pub unused_mark: bool,
+    /// 「使わない」欄の書き込み画素の面積比（デバッグ用）
+    pub unused_ratio: f64,
+}
+
+impl SlotResult {
+    /// 採用候補か: 字があり、「使わない」欄に書き込みがない
+    pub fn is_candidate(&self) -> bool {
+        !self.is_empty && !self.unused_mark
+    }
+
+    /// 「使わない」印で除外された字か: 字があり、「使わない」欄に書き込みがある
+    pub fn is_excluded_by_unused(&self) -> bool {
+        !self.is_empty && self.unused_mark
+    }
 }
 
 /// 1文字（2マス）の採用判定結果
@@ -30,18 +43,72 @@ pub struct CharResult {
     pub col: usize,
     pub slots: [SlotResult; 2],
     pub adopted: Vec<usize>,     // 採用されたセルインデックス
+    /// 「使わない」印で除外されたセルインデックス（字はあるが欄に書き込みがある）。
+    /// レビュー画面で一覧し、戻せるようにするため黙って捨てない
+    pub excluded: Vec<usize>,
     pub adoption_reason: String, // 採用理由（デバッグ用）
 }
 
-/// CLI用: 全48文字を処理してファイルに保存
+/// 1マスを解析する: 字の有無と「使わない」欄の書き込み
+fn analyze_slot(
+    img: &RgbaImage,
+    row: usize,
+    col: usize,
+    cell_idx: usize,
+    paper_luma: f64,
+) -> SlotResult {
+    let cell_img = extract_cell_image_raw(img, row, col, cell_idx);
+    let black_ratio = measure_inner_black_ratio(&cell_img, INK_REGION_MARGIN_RATIO);
+    let is_empty = black_ratio < 0.02;
+
+    let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
+    let unused_ratio = measure_unused_box_ratio(img, mm_x, mm_y + layout::CELL_SIZE, paper_luma);
+    let unused_mark = unused_ratio >= layout::UNUSED_INK_AREA_MIN;
+
+    log!(
+        "  R{row:02}C{col:02}_I{cell_idx}: black={:.1}% {} unused={}({:.1}%)",
+        black_ratio * 100.0,
+        if is_empty { "空" } else { "非空" },
+        if unused_mark { "書き込みあり" } else { "空欄" },
+        unused_ratio * 100.0,
+    );
+
+    SlotResult {
+        cell_index: cell_idx,
+        is_empty,
+        black_ratio,
+        unused_mark,
+        unused_ratio,
+    }
+}
+
+/// 1文字の判定結果をログに出して CharResult にまとめる
+fn finish_char(row: usize, col: usize, slots: Vec<SlotResult>) -> CharResult {
+    let (adopted, excluded, reason) = judge_adoption(&slots);
+
+    if !adopted.is_empty() || slots.iter().any(|s| !s.is_empty) {
+        log!("  → R{row:02}C{col:02} 採用: {:?} 除外: {:?} ({})", adopted, excluded, reason);
+    }
+
+    let mut it = slots.into_iter();
+    let slots_arr = [it.next().expect("slot 0"), it.next().expect("slot 1")];
+    CharResult {
+        row,
+        col,
+        slots: slots_arr,
+        adopted,
+        excluded,
+        adoption_reason: reason,
+    }
+}
+
+/// CLI用: 全47文字を処理してファイルに保存
 #[cfg(not(target_arch = "wasm32"))]
 pub fn extract_and_judge(img: &RgbaImage, output_dir: &Path) -> Result<Vec<CharResult>, String> {
     std::fs::create_dir_all(output_dir)
         .map_err(|e| format!("セル出力ディレクトリ作成エラー: {e}"))?;
 
-    let border_margin = 1.0;
-    let crop_size = layout::CELL_SIZE - border_margin * 2.0;
-    let crop_size_px = layout::mm_to_px(crop_size).round() as u32;
+    let paper_luma = estimate_paper_luma(img);
 
     let mut results = Vec::new();
     let mut total_adopted = 0usize;
@@ -61,26 +128,10 @@ pub fn extract_and_judge(img: &RgbaImage, output_dir: &Path) -> Result<Vec<CharR
             let mut slots = Vec::new();
 
             for cell_idx in 0..2 {
-                let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
+                slots.push(analyze_slot(img, row, col, cell_idx, paper_luma));
 
-                let crop_px_x = layout::mm_to_px(mm_x + border_margin).round() as u32;
-                let crop_px_y = layout::mm_to_px(mm_y + border_margin).round() as u32;
-                let cell_img = crop_region(img, crop_px_x, crop_px_y, crop_size_px, crop_size_px);
-
-                let black_ratio = measure_inner_black_ratio(&cell_img, 0.2);
-                let is_empty = black_ratio < 0.02;
-
-                let check_px_x = layout::mm_to_px(mm_x + border_margin).round() as u32;
-                let check_px_y = layout::mm_to_px(mm_y + layout::CELL_SIZE + border_margin * 0.5).round() as u32;
-                let check_w = layout::mm_to_px(layout::CELL_SIZE - border_margin * 2.0).round() as u32;
-                let check_h = layout::mm_to_px(layout::CHECK_HEIGHT - border_margin).round() as u32;
-                let check_img = crop_region(img, check_px_x, check_px_y, check_w, check_h);
-
-                let (check_mark, check_density) = analyze_check_mark(&check_img);
-
-                // ベクター化入力は WASM 経路（pipeline.rs）と同じ標準 crop
-                // （CELL_CROP_MARGIN=1.5mm、12mm四方）を使う。セル→em 固定変換（#111）は
-                // この物理寸法を前提にしているため、解析用 crop（1.0mm）と分ける
+                // ベクター化入力は WASM 経路（pipeline.rs）と同じ標準 crop を使う
+                // （セル→em 固定変換は crop の物理寸法 CELL_CROP_SIZE を前提にしている）
                 let vec_cell = extract_cell_image_raw(img, row, col, cell_idx);
 
                 // 生セル画像（ベクター化入力と同じ crop）
@@ -145,18 +196,6 @@ pub fn extract_and_judge(img: &RgbaImage, output_dir: &Path) -> Result<Vec<CharR
                     );
                 }
 
-                let check_filename = format!("R{row:02}C{col:02}_I{cell_idx}_check.png");
-                check_img.save(output_dir.join(&check_filename))
-                    .map_err(|e| format!("チェック欄保存エラー {check_filename}: {e}"))?;
-
-                log!(
-                    "  R{row:02}C{col:02}_I{cell_idx}: black={:.1}% {} check={:?}({:.1}%)",
-                    black_ratio * 100.0,
-                    if is_empty { "空" } else { "非空" },
-                    check_mark,
-                    check_density * 100.0,
-                );
-
                 if quality.needs_review {
                     log!(
                         "  ⚠ R{row:02}C{col:02}_I{cell_idx}: 品質ゲート要確認 (removed={}, removed_area={:.2}%, kept={}, ink={:.1}%)",
@@ -166,39 +205,15 @@ pub fn extract_and_judge(img: &RgbaImage, output_dir: &Path) -> Result<Vec<CharR
                         quality.ink_ratio * 100.0,
                     );
                 }
-
-                slots.push(SlotResult {
-                    cell_index: cell_idx,
-                    is_empty,
-                    black_ratio,
-                    check_mark,
-                    check_density,
-                });
             }
 
-            let (adopted, reason) = judge_adoption(&slots);
-
-            if adopted.is_empty() {
+            let result = finish_char(row, col, slots);
+            if result.adopted.is_empty() {
                 total_empty += 1;
             } else {
                 total_adopted += 1;
             }
-
-            if !adopted.is_empty() || slots.iter().any(|s| !s.is_empty) {
-                log!(
-                    "  → R{row:02}C{col:02} 採用: {:?} ({})",
-                    adopted, reason
-                );
-            }
-
-            let slots_arr = [slots.remove(0), slots.remove(0)];
-            results.push(CharResult {
-                row,
-                col,
-                slots: slots_arr,
-                adopted,
-                adoption_reason: reason,
-            });
+            results.push(result);
         }
     }
 
@@ -216,11 +231,9 @@ pub fn extract_and_judge(img: &RgbaImage, output_dir: &Path) -> Result<Vec<CharR
     Ok(results)
 }
 
-/// WASM用: 全48文字を処理（ファイル保存なし）
+/// WASM用: 全47文字を処理（ファイル保存なし）
 pub fn extract_and_judge_in_memory(img: &RgbaImage) -> Result<Vec<CharResult>, String> {
-    let border_margin = 1.0;
-    let crop_size = layout::CELL_SIZE - border_margin * 2.0;
-    let crop_size_px = layout::mm_to_px(crop_size).round() as u32;
+    let paper_luma = estimate_paper_luma(img);
 
     let mut results = Vec::new();
     let mut total_adopted = 0usize;
@@ -231,66 +244,17 @@ pub fn extract_and_judge_in_memory(img: &RgbaImage) -> Result<Vec<CharResult>, S
             if layout::is_skipped_cell(row, col) {
                 continue;
             }
-            let mut slots = Vec::new();
+            let slots: Vec<SlotResult> = (0..2)
+                .map(|cell_idx| analyze_slot(img, row, col, cell_idx, paper_luma))
+                .collect();
 
-            for cell_idx in 0..2 {
-                let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
-
-                let crop_px_x = layout::mm_to_px(mm_x + border_margin).round() as u32;
-                let crop_px_y = layout::mm_to_px(mm_y + border_margin).round() as u32;
-                let cell_img = crop_region(img, crop_px_x, crop_px_y, crop_size_px, crop_size_px);
-
-                let black_ratio = measure_inner_black_ratio(&cell_img, 0.2);
-                let is_empty = black_ratio < 0.02;
-
-                let check_px_x = layout::mm_to_px(mm_x + border_margin).round() as u32;
-                let check_px_y = layout::mm_to_px(mm_y + layout::CELL_SIZE + border_margin * 0.5).round() as u32;
-                let check_w = layout::mm_to_px(layout::CELL_SIZE - border_margin * 2.0).round() as u32;
-                let check_h = layout::mm_to_px(layout::CHECK_HEIGHT - border_margin).round() as u32;
-                let check_img = crop_region(img, check_px_x, check_px_y, check_w, check_h);
-
-                let (check_mark, check_density) = analyze_check_mark(&check_img);
-
-                log!(
-                    "  R{row:02}C{col:02}_I{cell_idx}: black={:.1}% {} check={:?}({:.1}%)",
-                    black_ratio * 100.0,
-                    if is_empty { "空" } else { "非空" },
-                    check_mark,
-                    check_density * 100.0,
-                );
-
-                slots.push(SlotResult {
-                    cell_index: cell_idx,
-                    is_empty,
-                    black_ratio,
-                    check_mark,
-                    check_density,
-                });
-            }
-
-            let (adopted, reason) = judge_adoption(&slots);
-
-            if adopted.is_empty() {
+            let result = finish_char(row, col, slots);
+            if result.adopted.is_empty() {
                 total_empty += 1;
             } else {
                 total_adopted += 1;
             }
-
-            if !adopted.is_empty() || slots.iter().any(|s| !s.is_empty) {
-                log!(
-                    "  → R{row:02}C{col:02} 採用: {:?} ({})",
-                    adopted, reason
-                );
-            }
-
-            let slots_arr = [slots.remove(0), slots.remove(0)];
-            results.push(CharResult {
-                row,
-                col,
-                slots: slots_arr,
-                adopted,
-                adoption_reason: reason,
-            });
+            results.push(result);
         }
     }
 
@@ -300,11 +264,9 @@ pub fn extract_and_judge_in_memory(img: &RgbaImage) -> Result<Vec<CharResult>, S
 
 /// セル画像を切り出して返す（生RGBA、ベクター化前の内部処理用）
 ///
-/// マージンは layout::CELL_CROP_MARGIN（#34 で 1.5mm。1mm だと台形補正+TPS 後の
-/// 残差ズレで下端に外枠線が写り込むケースがあった。INNER_SIZE=10mm に対して
-/// まだ 1mm の余裕がある）。この crop の物理寸法（CELL_CROP_SIZE=12mm 四方）が
-/// vectorizer.rs のセル→em 固定変換（#111）の前提なので、変更は必ず layout の
-/// 定数を通すこと。
+/// マージンは layout::CELL_CROP_MARGIN（公称の枠位置から内側 0.8mm。黒枠の内側のほぼ全体）。
+/// この crop の物理寸法（CELL_CROP_SIZE 四方）が vectorizer.rs のセル→em 固定変換の前提なので、
+/// 変更は必ず layout の定数を通すこと。
 pub fn extract_cell_image_raw(img: &RgbaImage, row: usize, col: usize, cell_index: usize) -> RgbaImage {
     let crop_size_px = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
 
@@ -323,81 +285,104 @@ pub fn extract_cell_image(img: &RgbaImage, row: usize, col: usize, cell_index: u
 
 /// 採用判定: docs/template-spec.md の採用ルール
 ///
-/// 1. 両方空欄 → 採用なし
-/// 2. 左のみ記入 → I0 採用
-/// 3. 右のみ記入 → I1 採用
-/// 4. 両方記入 かつ どちらにも✓なし → I1 採用
-/// 5. 両方記入 かつ 両方に✓ → I1 採用
-/// 6. 両方記入 かつ 片方だけ✓ → ✓のある方を採用
-fn judge_adoption(slots: &[SlotResult]) -> (Vec<usize>, String) {
-    // 記入済み（非空）マスを抽出
-    let filled: Vec<usize> = slots.iter()
-        .filter(|s| !s.is_empty)
+/// 候補 = 字があり、「使わない」欄に書き込みがないマス。
+/// - 候補が 0 → 採用なし（字なし、または全部「使わない」）
+/// - 候補が 1 → その候補を採用
+/// - 候補が 2 → 右（I1・後書き）を採用
+///
+/// 戻り値: (採用セル, 「使わない」印で除外されたセル, 理由)
+fn judge_adoption(slots: &[SlotResult]) -> (Vec<usize>, Vec<usize>, String) {
+    let candidates: Vec<usize> = slots.iter()
+        .filter(|s| s.is_candidate())
+        .map(|s| s.cell_index)
+        .collect();
+    let excluded: Vec<usize> = slots.iter()
+        .filter(|s| s.is_excluded_by_unused())
         .map(|s| s.cell_index)
         .collect();
 
-    if filled.is_empty() {
-        return (vec![], "両方空".to_string());
+    match candidates.len() {
+        0 => {
+            let reason = if excluded.is_empty() {
+                "字なし → 採用なし".to_string()
+            } else {
+                "字は「使わない」印あり → 採用なし".to_string()
+            };
+            (vec![], excluded, reason)
+        }
+        1 => {
+            let idx = candidates[0];
+            (vec![idx], excluded, format!("候補1つ → I{idx}を採用"))
+        }
+        _ => (vec![1], excluded, "候補2つ → 右(I1)を採用".to_string()),
     }
-
-    if filled.len() == 1 {
-        let idx = filled[0];
-        return (vec![idx], format!("片方のみ記入 → I{idx}を採用"));
-    }
-
-    // 両方記入済み。✓付きマスを数える
-    let checked: Vec<usize> = slots.iter()
-        .filter(|s| !s.is_empty && s.check_mark == CheckMark::Check)
-        .map(|s| s.cell_index)
-        .collect();
-
-    if checked.len() == 1 {
-        let idx = checked[0];
-        return (vec![idx], format!("片方だけ✓ → I{idx}を採用"));
-    }
-
-    // 両方✓ or 両方無印 → 右(I1)を採用
-    let reason = if checked.len() == 2 {
-        "両方✓ → 右(I1)を採用".to_string()
-    } else {
-        "✓なし → 右(I1)を採用".to_string()
-    };
-    (vec![1], reason)
 }
 
-/// チェック欄の解析: 黒ピクセル密度で ✓/空欄 を判定
-/// Sauvola適応的二値化で黒ピクセルを判定
-fn analyze_check_mark(check_img: &RgbaImage) -> (CheckMark, f64) {
-    let w = check_img.width();
-    let h = check_img.height();
-    if w == 0 || h == 0 {
-        return (CheckMark::Empty, 0.0);
+/// 紙の白の明るさを推定する（ページ全体の輝度ヒストグラムの最頻値。輝度 100 未満は
+/// 手書き・印字のインクとみなして除く）。「使わない」欄の相対濃度の基準に使う。
+/// 紙がほぼ見つからない異常入力は 255（純白）を返す
+fn estimate_paper_luma(img: &RgbaImage) -> f64 {
+    const PAPER_LUMINANCE_FLOOR: usize = 100;
+    let mut hist = [0u64; 256];
+    for p in img.pixels() {
+        let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+        hist[lum.min(255) as usize] += 1;
     }
+    let mut mode = 255usize;
+    let mut mode_count = 0u64;
+    for (i, &c) in hist.iter().enumerate().skip(PAPER_LUMINANCE_FLOOR) {
+        if c > mode_count {
+            mode_count = c;
+            mode = i;
+        }
+    }
+    mode as f64
+}
 
-    let gray = rgba_to_gray(check_img);
-    let gray = if detect_moire(&gray, w, h) {
-        median_filter_3x3(&gray, w, h)
-    } else {
-        gray
-    };
-    let gray = apply_clahe(&gray, w, h);
-    let binary = binarize_hybrid(&gray, w, h);
-    let binary = morphological_open_close(&binary, w, h);
+/// 「使わない」欄の書き込み面積比を測る。
+///
+/// 欄（公称位置 x_mm, y_mm、幅 CELL_SIZE × 高さ UNUSED_HEIGHT、枠線の中心）の内側を
+/// UNUSED_INNER_MARGIN_MM だけ内寄せした領域で、紙の白に対する相対濃度
+/// `(paper_luma - 輝度) / paper_luma` が UNUSED_INK_DENSITY_MIN 以上の画素の割合を返す。
+/// 形は問わない（線・点・塗り何でもよい）
+fn measure_unused_box_ratio(img: &RgbaImage, x_mm: f64, y_mm: f64, paper_luma: f64) -> f64 {
+    let m = layout::UNUSED_INNER_MARGIN_MM;
+    let x0 = layout::mm_to_px(x_mm + m).round() as u32;
+    let y0 = layout::mm_to_px(y_mm + m).round() as u32;
+    let x1 = layout::mm_to_px(x_mm + layout::CELL_SIZE - m).round() as u32;
+    let y1 = layout::mm_to_px(y_mm + layout::UNUSED_HEIGHT - m).round() as u32;
+    unused_region_ratio(img, x0, y0, x1, y1, paper_luma)
+}
 
-    let total = w * h;
-    let black_count = binary.iter().filter(|&&v| v == 0).count() as u32;
-    let density = black_count as f64 / total as f64;
-
-    // 閾値:
-    // - 2%未満: 空欄（ノイズや格子線の残骸）
-    // - 2%以上: ✓（記入あり）
-    let mark = if density < 0.02 {
-        CheckMark::Empty
-    } else {
-        CheckMark::Check
-    };
-
-    (mark, density)
+/// 領域 [x0,x1) × [y0,y1) の書き込み画素の面積比（画像外は数えない）
+fn unused_region_ratio(
+    img: &RgbaImage,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    paper_luma: f64,
+) -> f64 {
+    let x1 = x1.min(img.width());
+    let y1 = y1.min(img.height());
+    if x0 >= x1 || y0 >= y1 || paper_luma <= 0.0 {
+        return 0.0;
+    }
+    let mut ink = 0u64;
+    let mut total = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = img.get_pixel(x, y);
+            let lum = (p[0] as f64 * 0.299 + p[1] as f64 * 0.587 + p[2] as f64 * 0.114)
+                .min(paper_luma);
+            let density = (paper_luma - lum) / paper_luma;
+            if density >= layout::UNUSED_INK_DENSITY_MIN {
+                ink += 1;
+            }
+            total += 1;
+        }
+    }
+    ink as f64 / total as f64
 }
 
 /// 内側領域の黒ピクセル率を計測（Sauvola適応的二値化）
@@ -1169,13 +1154,14 @@ mod tests {
 
     // ── ヘルパー ──
 
-    fn make_slot(cell_index: usize, is_empty: bool, check_mark: CheckMark) -> SlotResult {
+    /// 字の有無（is_empty）と「使わない」欄の書き込み（unused）からスロットを作る
+    fn make_slot(cell_index: usize, is_empty: bool, unused: bool) -> SlotResult {
         SlotResult {
             cell_index,
             is_empty,
             black_ratio: if is_empty { 0.0 } else { 0.5 },
-            check_mark,
-            check_density: 0.0,
+            unused_mark: unused,
+            unused_ratio: if unused { 0.2 } else { 0.0 },
         }
     }
 
@@ -1236,141 +1222,156 @@ mod tests {
         img
     }
 
-    // ── judge_adoption: 新6ルール（template-spec.md 採用ルール表） ──
+    // ── judge_adoption: 採用判定（template-spec.md 採用ルール表） ──
+    // 引数は (cell_index, 字なし, 「使わない」欄に書き込みあり)
 
     #[test]
-    fn judge_both_filled_both_check_adopts_right() {
-        // I0記入✓, I1記入✓ → I1採用（両方✓は右優先）
-        let slots = [
-            make_slot(0, false, CheckMark::Check),
-            make_slot(1, false, CheckMark::Check),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
+    fn judge_both_written_no_unused_adopts_right() {
+        // 候補2つ → 右（I1・後書き）
+        let slots = [make_slot(0, false, false), make_slot(1, false, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
         assert_eq!(adopted, vec![1]);
+        assert!(excluded.is_empty());
     }
 
     #[test]
-    fn judge_both_filled_i0_check_i1_empty_mark() {
-        // I0記入✓, I1記入空欄 → I0採用（片方だけ✓）
-        let slots = [
-            make_slot(0, false, CheckMark::Check),
-            make_slot(1, false, CheckMark::Empty),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
+    fn judge_both_written_right_unused_adopts_left() {
+        // 右だけ「使わない」 → 候補は左だけ
+        let slots = [make_slot(0, false, false), make_slot(1, false, true)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
         assert_eq!(adopted, vec![0]);
+        assert_eq!(excluded, vec![1]);
     }
 
     #[test]
-    fn judge_both_filled_i0_empty_mark_i1_check() {
-        // I0記入空欄, I1記入✓ → I1採用（片方だけ✓）
-        let slots = [
-            make_slot(0, false, CheckMark::Empty),
-            make_slot(1, false, CheckMark::Check),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
+    fn judge_both_written_left_unused_adopts_right() {
+        let slots = [make_slot(0, false, true), make_slot(1, false, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
         assert_eq!(adopted, vec![1]);
+        assert_eq!(excluded, vec![0]);
     }
 
     #[test]
-    fn judge_both_filled_both_empty_mark() {
-        // I0記入空欄, I1記入空欄 → I1採用（✓なし → 右優先）
-        let slots = [
-            make_slot(0, false, CheckMark::Empty),
-            make_slot(1, false, CheckMark::Empty),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
-        assert_eq!(adopted, vec![1]);
+    fn judge_both_written_both_unused_adopts_none() {
+        // 候補0 → 採用なし。両方とも除外（戻せる）として残る
+        let slots = [make_slot(0, false, true), make_slot(1, false, true)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
+        assert!(adopted.is_empty());
+        assert_eq!(excluded, vec![0, 1]);
     }
 
     #[test]
-    fn judge_i0_filled_i1_empty_no_mark() {
-        // I0記入空欄, I1空 → I0採用（唯一の記入済み）
-        let slots = [
-            make_slot(0, false, CheckMark::Empty),
-            make_slot(1, true, CheckMark::Empty),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
+    fn judge_left_only_written_adopts_left() {
+        let slots = [make_slot(0, false, false), make_slot(1, true, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
         assert_eq!(adopted, vec![0]);
+        assert!(excluded.is_empty());
     }
 
     #[test]
-    fn judge_i0_empty_i1_filled_no_mark() {
-        // I0空, I1記入空欄 → I1採用（唯一の記入済み）
-        let slots = [
-            make_slot(0, true, CheckMark::Empty),
-            make_slot(1, false, CheckMark::Empty),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
+    fn judge_right_only_written_adopts_right() {
+        let slots = [make_slot(0, true, false), make_slot(1, false, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
         assert_eq!(adopted, vec![1]);
+        assert!(excluded.is_empty());
     }
 
     #[test]
-    fn judge_i0_filled_check_i1_empty() {
-        // I0記入✓, I1空 → I0採用
-        let slots = [
-            make_slot(0, false, CheckMark::Check),
-            make_slot(1, true, CheckMark::Empty),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
-        assert_eq!(adopted, vec![0]);
+    fn judge_left_written_unused_right_empty_adopts_none() {
+        let slots = [make_slot(0, false, true), make_slot(1, true, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
+        assert!(adopted.is_empty());
+        assert_eq!(excluded, vec![0]);
+    }
+
+    #[test]
+    fn judge_unused_mark_without_glyph_is_not_candidate_nor_excluded() {
+        // 字なし + 欄に書き込み → 候補なし（除外一覧にも出さない）
+        let slots = [make_slot(0, true, true), make_slot(1, true, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
+        assert!(adopted.is_empty());
+        assert!(excluded.is_empty());
     }
 
     #[test]
     fn judge_both_empty() {
-        // I0空, I1空 → 採用なし（文字未記入）
-        let slots = [
-            make_slot(0, true, CheckMark::Empty),
-            make_slot(1, true, CheckMark::Empty),
-        ];
-        let (adopted, _) = judge_adoption(&slots);
+        let slots = [make_slot(0, true, false), make_slot(1, true, false)];
+        let (adopted, excluded, _) = judge_adoption(&slots);
         assert!(adopted.is_empty());
+        assert!(excluded.is_empty());
     }
 
-    // ── analyze_check_mark: 閾値境界テスト ──
+    // ── 「使わない」欄の書き込み判定: 閾値境界 ──
 
-    #[test]
-    fn check_mark_empty_for_white_image() {
-        let img = make_uniform_image(50, 20, Rgba([255, 255, 255, 255]));
-        let (mark, density) = analyze_check_mark(&img);
-        assert_eq!(mark, CheckMark::Empty);
-        assert!(density < 0.02, "density={density} should be < 0.02");
+    /// 紙の白 240 の一様な背景（欄の判定領域を含む画像）
+    fn paper_image(luma: u8) -> RgbaImage {
+        make_uniform_image(400, 200, Rgba([luma, luma, luma, 255]))
     }
 
-    #[test]
-    fn check_mark_check_for_sparse_black() {
-        // 密度5%程度 → Check（2%以上で Check）
-        // モルフォロジカル処理に耐えるよう、3px以上の太さのブロックを配置
-        let mut img = make_uniform_image(100, 100, Rgba([255, 255, 255, 255]));
-        let total = 100 * 100;
-        let target_black = (total as f64 * 0.05) as usize;
-        // 5×5ブロックを複数配置（各25px、20ブロックで500px = 5%）
-        let mut count = 0usize;
-        'outer: for by in 0..4u32 {
-            for bx in 0..5u32 {
-                if count >= target_black { break 'outer; }
-                for dy in 0..5u32 {
-                    for dx in 0..5u32 {
-                        let x = bx * 20 + dx + 2;
-                        let y = by * 20 + dy + 2;
-                        if x < 100 && y < 100 {
-                            img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
-                            count += 1;
-                        }
-                    }
-                }
+    /// 領域 [x0,x1)×[y0,y1) を輝度 v で塗る
+    fn paint(img: &mut RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, v: u8) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, Rgba([v, v, v, 255]));
             }
         }
-        let (mark, density) = analyze_check_mark(&img);
-        assert_eq!(mark, CheckMark::Check);
-        assert!(density >= 0.02, "density={density} should be >= 0.02");
     }
 
     #[test]
-    fn check_mark_empty_for_zero_size() {
-        let img = RgbaImage::new(0, 0);
-        let (mark, density) = analyze_check_mark(&img);
-        assert_eq!(mark, CheckMark::Empty);
-        assert_eq!(density, 0.0);
+    fn unused_ratio_is_zero_for_blank_paper() {
+        let img = paper_image(240);
+        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 240.0), 0.0);
+    }
+
+    #[test]
+    fn unused_ratio_ignores_paper_wrinkles_and_shadow() {
+        // 紙の白 240 に対して輝度 220（相対濃度 約0.08）のムラは書き込みとみなさない
+        let mut img = paper_image(240);
+        paint(&mut img, 10, 10, 110, 40, 220);
+        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 240.0), 0.0);
+    }
+
+    #[test]
+    fn unused_ratio_density_threshold_boundary() {
+        // 紙の白 200: 相対濃度 0.25 になる輝度は 150
+        let mut img = paper_image(200);
+        paint(&mut img, 10, 10, 110, 40, 150); // 相対濃度 0.25 ちょうど → 書き込み
+        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 200.0), 1.0);
+        paint(&mut img, 10, 10, 110, 40, 151); // 0.245 → 書き込みなし
+        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 200.0), 0.0);
+    }
+
+    #[test]
+    fn unused_ratio_counts_any_shape_by_area() {
+        // 形は問わない: 縦線でも点でも、面積比だけで決まる
+        let mut img = paper_image(240);
+        paint(&mut img, 50, 10, 53, 40, 30); // 3×30 の縦線 = 90px / (100*30=3000px) = 3%
+        let ratio = unused_region_ratio(&img, 10, 10, 110, 40, 240.0);
+        assert!((ratio - 0.03).abs() < 1e-9, "ratio={ratio}");
+        assert!(ratio >= layout::UNUSED_INK_AREA_MIN);
+    }
+
+    #[test]
+    fn unused_ratio_below_area_min_is_not_a_mark() {
+        // 面積比が下限未満の点ノイズ（2×5 = 10px / 3000px ≒ 0.3%）は書き込みとみなさない
+        let mut img = paper_image(240);
+        paint(&mut img, 50, 10, 52, 15, 30);
+        let ratio = unused_region_ratio(&img, 10, 10, 110, 40, 240.0);
+        assert!(ratio < layout::UNUSED_INK_AREA_MIN, "ratio={ratio}");
+    }
+
+    #[test]
+    fn unused_ratio_empty_region_is_zero() {
+        let img = paper_image(240);
+        assert_eq!(unused_region_ratio(&img, 50, 50, 50, 60, 240.0), 0.0);
+        assert_eq!(unused_region_ratio(&img, 0, 0, 10, 10, 0.0), 0.0);
+    }
+
+    #[test]
+    fn paper_luma_is_mode_of_bright_pixels() {
+        let mut img = paper_image(235);
+        paint(&mut img, 0, 0, 50, 50, 20); // 手書き（輝度100未満）はモードに数えない
+        assert_eq!(estimate_paper_luma(&img), 235.0);
     }
 
     // ── remove_small_black_components ──

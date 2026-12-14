@@ -17,7 +17,7 @@ use crate::layout;
 
 // ── 定数 ──
 
-pub const UNITS_PER_EM: f64 = 1000.0;
+pub const UNITS_PER_EM: f64 = layout::UNITS_PER_EM;
 pub const GLYPH_HEIGHT: f64 = 800.0;
 /// bbox 正規化（opt-in 救済、#111 で既定経路から除外）の目標サイズ（長辺、units）。
 /// 日本語フォントの慣例（ideographic body ≒ em の 75%）に合わせた 750。
@@ -25,15 +25,23 @@ pub const GLYPH_HEIGHT: f64 = 800.0;
 /// vectorize_binary_bbox_fit でのみ使う。
 pub const EM_FIT_SIZE: f64 = 750.0;
 
-/// em 座標系の units / mm。内枠（INNER_SIZE = 10mm）を em-square（1000 units）に写す。
+/// em 座標系の units / mm。黒枠の内側（GLYPH_BOX_SIZE = 14.6mm）を em-square
+/// （1000 units）に写す（≒ 68.49 units/mm）。
+///
+/// 根拠（#142）: 黒枠の内側全体がグリフなので、枠の内側 = em-square にするのが素直。
+/// 枠いっぱいに書けば em いっぱい、日本語フォントの慣例（字面は em の 9 割前後）に合わせて
+/// 枠の縁から 0.7mm 程度空けて書けば約 9 割になる。旧テンプレ（内枠 10mm = em）より
+/// 書く領域が広がった分、1mm あたりの units は 100 → 68.49 に下がる。
 pub fn em_units_per_mm() -> f64 {
-    UNITS_PER_EM / layout::INNER_SIZE
+    UNITS_PER_EM / layout::GLYPH_BOX_SIZE
 }
 
-/// セル crop 内での内枠左端の位置（mm）。crop はセル外枠から
-/// CELL_CROP_MARGIN(1.5mm) 内側、内枠はセル外枠から (15-10)/2 = 2.5mm 内側。
+/// セル crop 内での黒枠の内側左端/上端の位置（mm）。crop は公称のマス位置から
+/// CELL_CROP_MARGIN(0.8mm) 内側、黒枠の内縁は公称位置から線の半幅 0.2mm 内側にある。
+/// 値は負（-0.6mm）: crop は黒枠の内側よりさらに 0.6mm 内側から始まる
+/// （枠線の写り込みを避けるための余裕。枠への吸着は #143）。
 fn inner_left_in_crop_mm() -> f64 {
-    (layout::CELL_SIZE - layout::INNER_SIZE) / 2.0 - layout::CELL_CROP_MARGIN
+    layout::FRAME_LINE_WIDTH / 2.0 - layout::CELL_CROP_MARGIN
 }
 
 /// セル crop 全域が写る em 座標範囲 (x_min, y_min, x_max, y_max)。
@@ -42,7 +50,7 @@ fn inner_left_in_crop_mm() -> f64 {
 pub fn crop_em_bounds() -> (f64, f64, f64, f64) {
     let em = em_units_per_mm();
     let inner_left = inner_left_in_crop_mm();
-    let inner_bottom = inner_left + layout::INNER_SIZE;
+    let inner_bottom = inner_left + layout::GLYPH_BOX_SIZE;
     let x_min = -inner_left * em;
     let x_max = (layout::CELL_CROP_SIZE - inner_left) * em;
     let y_min = layout::EMBOX_BOTTOM_Y + (inner_bottom - layout::CELL_CROP_SIZE) * em;
@@ -77,7 +85,7 @@ pub enum PathCommand {
 
 /// セル crop の画像座標(px, Y下向き)→ em 座標(units, Y上向き)の固定アフィン変換（#111）。
 ///
-/// 内枠（10mm、書く領域）を em-square [0,1000] × [EMBOX_BOTTOM_Y, EMBOX_BOTTOM_Y+1000]
+/// 黒枠の内側（14.6mm、書く領域）を em-square [0,1000] × [EMBOX_BOTTOM_Y, EMBOX_BOTTOM_Y+1000]
 /// に写す。ランレングス方式（アップスケール後グリッド）と輪郭方式（原寸グリッド）で
 /// **同一の写像**を使い、#111 の配置仕様（句読点左下・小書きかな小・descender）を
 /// 方式に依らず保つ。mm 基準なのでグリッド解像度（pw/ph）に依存せず結果は一致する。
@@ -98,7 +106,7 @@ impl EmTransform {
             px_per_mm_y: ph as f64 / layout::CELL_CROP_SIZE,
             em: em_units_per_mm(),
             inner_left_mm,
-            inner_bottom_mm: inner_left_mm + layout::INNER_SIZE,
+            inner_bottom_mm: inner_left_mm + layout::GLYPH_BOX_SIZE,
         }
     }
 
@@ -166,9 +174,9 @@ pub fn vectorize_glyph(img: &RgbaImage) -> Vec<Vec<PathCommand>> {
 ///    保証するため反転処理は不要（安全網としてテストで固定）。
 ///
 /// 座標変換（#111）: **セル矩形→em の固定アフィン変換**（`EmTransform`）。
-/// 入力画像は「セル外枠から CELL_CROP_MARGIN(1.5mm) 内側を crop した
-/// CELL_CROP_SIZE(12mm) 四方」である前提（cell.rs extract_cell_image_raw）。
-/// 内枠（10mm、書く領域）を em-square [0,1000] × [-120, 880] に写す（1mm = 100 units）。
+/// 入力画像は「公称のマス位置から CELL_CROP_MARGIN(0.8mm) 内側を crop した
+/// CELL_CROP_SIZE(13.4mm) 四方」である前提（cell.rs extract_cell_image_raw）。
+/// 黒枠の内側（14.6mm、書く領域）を em-square [0,1000] × [-120, 880] に写す（1mm ≒ 68.49 units）。
 ///
 /// ランレングス方式は `vectorize_binary_runlength`（フォールバック/デバッグ用）に温存。
 pub fn vectorize_binary(binary_sauvola: &[u8], w: u32, h: u32) -> Vec<Vec<PathCommand>> {
@@ -934,138 +942,117 @@ mod tests {
         (min_x, min_y, max_x, max_y)
     }
 
-    // ── セル→em 固定変換（#111） ──
+    // ── セル→em 固定変換（#111 / #142 で黒枠内側基準に更新） ──
     //
-    // テストは 120×120px の合成 crop を使う。crop は 12mm 四方（CELL_CROP_SIZE）なので
-    // ちょうど 10px/mm になり、期待値が整数で書ける:
-    //   em_x = (px/10 - 1.0mm) * 100,  em_y = -120 + (11.0mm - py/10) * 100
+    // テストは 134×134px の合成 crop を使う。crop は 13.4mm 四方（CELL_CROP_SIZE）なので
+    // ちょうど 10px/mm になる。黒枠の内側は crop 内の mm で [-0.6, 14.0]（左上 -0.6、
+    // 右下 14.0）。em は 1000/14.6 ≒ 68.49 units/mm なので、期待値は式から丸めて求める:
+    //   em_x = round((px/10 + 0.6) * em),  em_y = round(-120 + (14.0 - py/10) * em)
+
+    const TEST_CROP_PX: u32 = 134;
+
+    /// 10px/mm の crop 上の x（px）が写る em X
+    fn expected_em_x(px: f64) -> f64 {
+        ((px / 10.0 + 0.6) * em_units_per_mm()).round()
+    }
+
+    /// 10px/mm の crop 上の y（px）が写る em Y
+    fn expected_em_y(py: f64) -> f64 {
+        (layout::EMBOX_BOTTOM_Y + (14.0 - py / 10.0) * em_units_per_mm()).round()
+    }
+
+    #[test]
+    fn em_scale_is_glyph_box_over_em_square() {
+        // 黒枠の内側（14.6mm）= em-square（1000 units）
+        assert!((em_units_per_mm() * layout::GLYPH_BOX_SIZE - UNITS_PER_EM).abs() < 1e-9);
+    }
 
     #[test]
     fn fixed_transform_maps_punctuation_position() {
-        // 内枠左下（句読点相当）の小矩形: px x∈[15,35), y∈[85,105)
-        // = crop 内 mm で x∈[1.5,3.5], y∈[8.5,10.5]（内枠は x,y∈[1.0,11.0]）
-        // 期待 em: x∈[50,250], y∈[-70,130] — 左下・小さいまま写り、中央に拡大されない
-        let binary = make_binary(120, 120, &[(15, 85, 35, 105)]);
-        let paths = vectorize_binary(&binary, 120, 120);
+        // 枠の左下寄りの小矩形（句読点相当）: px x∈[15,35), y∈[105,125)
+        // 黒枠の左下に寄ったまま小さく写り、中央に拡大されない
+        let binary = make_binary(TEST_CROP_PX, TEST_CROP_PX, &[(15, 105, 35, 125)]);
+        let paths = vectorize_binary(&binary, TEST_CROP_PX, TEST_CROP_PX);
         assert!(!paths.is_empty());
         let (min_x, min_y, max_x, max_y) = paths_bbox(&paths);
-        assert_eq!((min_x, max_x), (50.0, 250.0), "x が書いた位置のまま写るべき");
-        assert_eq!((min_y, max_y), (-70.0, 130.0), "y がベースライン付近の低い位置に写るべき");
+        assert_eq!((min_x, max_x), (expected_em_x(15.0), expected_em_x(35.0)), "x が書いた位置のまま写るべき");
+        assert_eq!((min_y, max_y), (expected_em_y(125.0), expected_em_y(105.0)), "y が枠の低い位置に写るべき");
+        assert!(max_x < 300.0 && max_y < 150.0, "左下の小さい成分のまま: ({max_x},{max_y})");
     }
 
     #[test]
     fn fixed_transform_uses_descender_region() {
-        // 内枠下端まで届く成分（descender 相当）: px y∈[90,110) = mm y∈[9.0,11.0]
-        // 下端は内枠下端 = EMBOX_BOTTOM_Y(-120) に写る。y<0 の descender 領域が実際に使われる
-        let binary = make_binary(120, 120, &[(20, 90, 40, 110)]);
-        let paths = vectorize_binary(&binary, 120, 120);
-        let (min_x, min_y, max_x, max_y) = paths_bbox(&paths);
-        assert_eq!((min_x, max_x), (100.0, 300.0));
-        assert_eq!(max_y, 80.0);
-        assert_eq!(min_y, layout::EMBOX_BOTTOM_Y, "内枠下端は EMBOX_BOTTOM_Y に写るべき");
-        assert!(min_y < 0.0, "descender 領域（y<0）が使われるべき");
+        // crop 下端まで届く成分（descender 相当）: px y∈[110,134)
+        // 下端は黒枠の内側下端の 0.6mm 上（crop は枠の内側より 0.6mm 内側から始まる）。
+        // y<0 の descender 領域が実際に使われる
+        let binary = make_binary(TEST_CROP_PX, TEST_CROP_PX, &[(20, 110, 40, 134)]);
+        let paths = vectorize_binary(&binary, TEST_CROP_PX, TEST_CROP_PX);
+        let (_, min_y, _, max_y) = paths_bbox(&paths);
+        assert_eq!(min_y, expected_em_y(134.0));
+        assert_eq!(max_y, expected_em_y(110.0));
+        assert!(min_y < 0.0, "descender 領域（y<0）が使われるべき: {min_y}");
+        assert!(min_y > layout::EMBOX_BOTTOM_Y, "crop は枠の内側より内側から始まる");
     }
 
     #[test]
     fn fixed_transform_preserves_scale() {
-        // 1mm 角と 4mm 角は em で 100 / 400 units — bbox 正規化のような等倍化が起きない
-        let small = make_binary(120, 120, &[(30, 30, 40, 40)]);
-        let large = make_binary(120, 120, &[(30, 30, 70, 70)]);
-        let (s_min_x, _, s_max_x, _) = paths_bbox(&vectorize_binary(&small, 120, 120));
-        let (l_min_x, _, l_max_x, _) = paths_bbox(&vectorize_binary(&large, 120, 120));
-        assert_eq!(s_max_x - s_min_x, 100.0, "1mm 角 → 100 units");
-        assert_eq!(l_max_x - l_min_x, 400.0, "4mm 角 → 400 units");
+        // 1mm 角と 4mm 角は em で約 68.5 / 274 units — bbox 正規化のような等倍化が起きない
+        let small = make_binary(TEST_CROP_PX, TEST_CROP_PX, &[(30, 30, 40, 40)]);
+        let large = make_binary(TEST_CROP_PX, TEST_CROP_PX, &[(30, 30, 70, 70)]);
+        let (s_min_x, _, s_max_x, _) = paths_bbox(&vectorize_binary(&small, TEST_CROP_PX, TEST_CROP_PX));
+        let (l_min_x, _, l_max_x, _) = paths_bbox(&vectorize_binary(&large, TEST_CROP_PX, TEST_CROP_PX));
+        assert!((s_max_x - s_min_x - em_units_per_mm()).abs() <= 1.0, "1mm 角 → 約 68.5 units");
+        assert!((l_max_x - l_min_x - 4.0 * em_units_per_mm()).abs() <= 1.0, "4mm 角 → 約 274 units");
         assert_eq!(s_min_x, l_min_x, "同じ書き出し位置は同じ em 位置に写る");
     }
 
     #[test]
-    fn baseline_guide_maps_to_em_zero() {
-        // 定数の整合: ベースラインガイド（内枠下端の 1.2mm 上）は em の y=0 に写る
+    fn baseline_tick_maps_to_em_zero() {
+        // 定数の整合: ベースライン目盛り（黒枠の内側下端の 1.752mm 上）は em の y=0 に写る
         assert!(
-            (layout::GUIDE_BASELINE_OFFSET_MM * em_units_per_mm() + layout::EMBOX_BOTTOM_Y).abs()
+            (layout::BASELINE_TICK_OFFSET_MM * em_units_per_mm() + layout::EMBOX_BOTTOM_Y).abs()
                 < 1e-9,
-            "GUIDE_BASELINE_OFFSET_MM と EMBOX_BOTTOM_Y の関係式が崩れている"
+            "BASELINE_TICK_OFFSET_MM と EMBOX_BOTTOM_Y の関係式が崩れている"
         );
-        // 実座標でも確認: 下端がベースライン高（crop 内 mm 9.8 = px 98）に接する矩形
-        let binary = make_binary(120, 120, &[(50, 78, 70, 98)]);
-        let (_, min_y, _, _) = paths_bbox(&vectorize_binary(&binary, 120, 120));
-        assert_eq!(min_y, 0.0, "ベースラインに接する成分の下端は y=0 に写るべき");
+        // 実座標でも確認: 下端がベースライン高（crop 内 mm 14.0-1.752 = 12.248 ≒ px 122）に接する矩形
+        let binary = make_binary(TEST_CROP_PX, TEST_CROP_PX, &[(50, 100, 70, 122)]);
+        let (_, min_y, _, _) = paths_bbox(&vectorize_binary(&binary, TEST_CROP_PX, TEST_CROP_PX));
+        assert!(min_y.abs() <= 3.0, "ベースラインに接する成分の下端は y≒0 に写るべき: {min_y}");
     }
 
     #[test]
     fn crop_em_bounds_matches_layout() {
-        // crop 全域の em 範囲（SVG viewBox 用）。既定レイアウトで (-100, -220, 1100, 980)
+        // crop 全域の em 範囲（SVG viewBox 用）。crop は黒枠の内側より 0.6mm 内側
         let (x_min, y_min, x_max, y_max) = crop_em_bounds();
-        assert_eq!((x_min, y_min, x_max, y_max), (-100.0, -220.0, 1100.0, 980.0));
+        let em = em_units_per_mm();
+        assert!((x_min - 0.6 * em).abs() < 1e-6);
+        assert!((x_max - 14.0 * em).abs() < 1e-6);
+        assert!((y_min - (layout::EMBOX_BOTTOM_Y + 0.6 * em)).abs() < 1e-6);
+        assert!((y_max - (layout::EMBOX_BOTTOM_Y + 14.0 * em)).abs() < 1e-6);
     }
 
     #[test]
     fn fixed_transform_real_dpi_crop_maps_within_8_units() {
-        // 実DPI経路の回帰防止（#111 QA）: 本番の crop は mm_to_px(12mm).round() = 142px
+        // 実DPI経路の回帰防止（#111 QA）: 本番の crop は mm_to_px(13.4mm).round() = 158px
         // （300dpi）で、理想 10px/mm のテストでは丸め経路を踏まない。
-        // 内枠4辺（crop 内 1.0/11.0mm）をピクセルグリッドに丸めて置いた成分が、
-        // 理想 em 座標（0 / 1000 / -120 / 880）から 8 units 以内に写ることを固定する
-        let crop = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32; // 142
-        let to_px = |mm: f64| layout::mm_to_px(mm).round() as u32;
-        // 内枠位置は crop 幾何の正本（inner_left_in_crop_mm = 1.0mm）から導出する
-        let inner_left_mm = inner_left_in_crop_mm();
-        let inner_bottom_mm = inner_left_mm + layout::INNER_SIZE;
-        let x0 = to_px(inner_left_mm); // 内枠左端/上端
-        let x1 = to_px(inner_bottom_mm); // 内枠右端/下端
-        let binary = make_binary(crop, crop, &[(x0, x0, x1, x1)]);
+        // crop 全域を覆う成分が、理想の em 範囲（crop_em_bounds）の 8 units 以内に写ることを固定する
+        let crop = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32; // 158
+        let binary = make_binary(crop, crop, &[(0, 0, crop, crop)]);
         let (min_x, min_y, max_x, max_y) = paths_bbox(&vectorize_binary(&binary, crop, crop));
-        assert!((min_x - 0.0).abs() <= 8.0, "内枠左端の写像誤差: {min_x}");
-        assert!(
-            (max_x - UNITS_PER_EM).abs() <= 8.0,
-            "内枠右端の写像誤差: {max_x}"
-        );
-        assert!(
-            (max_y - (layout::EMBOX_BOTTOM_Y + UNITS_PER_EM)).abs() <= 8.0,
-            "内枠上端の写像誤差: {max_y}"
-        );
-        assert!(
-            (min_y - layout::EMBOX_BOTTOM_Y).abs() <= 8.0,
-            "内枠下端の写像誤差: {min_y}"
-        );
+        let (bx0, by0, bx1, by1) = crop_em_bounds();
+        assert!((min_x - bx0).abs() <= 8.0, "左端の写像誤差: {min_x} vs {bx0}");
+        assert!((max_x - bx1).abs() <= 8.0, "右端の写像誤差: {max_x} vs {bx1}");
+        assert!((min_y - by0).abs() <= 8.0, "下端の写像誤差: {min_y} vs {by0}");
+        assert!((max_y - by1).abs() <= 8.0, "上端の写像誤差: {max_y} vs {by1}");
 
-        // ベースライン（内枠下端の GUIDE_BASELINE_OFFSET_MM 上）に下端が接する成分
+        // ベースライン（黒枠の内側下端の BASELINE_TICK_OFFSET_MM 上）に下端が接する成分
         // → y=0 から 8 units 以内
-        let yb = to_px(inner_bottom_mm - layout::GUIDE_BASELINE_OFFSET_MM);
-        let binary = make_binary(crop, crop, &[(x0, yb - to_px(1.8), x1, yb)]);
+        let to_px = |mm: f64| layout::mm_to_px(mm).round() as u32;
+        let inner_bottom_mm = inner_left_in_crop_mm() + layout::GLYPH_BOX_SIZE;
+        let yb = to_px(inner_bottom_mm - layout::BASELINE_TICK_OFFSET_MM);
+        let binary = make_binary(crop, crop, &[(40, yb - to_px(1.8), 120, yb)]);
         let (_, min_y, _, _) = paths_bbox(&vectorize_binary(&binary, crop, crop));
         assert!(min_y.abs() <= 8.0, "ベースラインの写像誤差: {min_y}");
-    }
-
-    #[test]
-    fn guide_line_surviving_binarization_becomes_paths_without_review() {
-        // 仕様文書化テスト（#111 QA、防御層デシジョンテーブル行5の固定）:
-        // 全防御層（L1 シアン除去・L2 erase_grid_lines）を抜けて二値化まで生き残った
-        // ガイド線は、セル crop の境界帯(2px)に接触しない（線の端点は crop 端から
-        // 約1mm ≈ 11.8px 離れている）ため品質ゲート(#110)では原理的に検出できず、
-        // needs_review も立たずに非空グリフとして混入する。これは現状の既知の限界。
-        // 実運用の検知器はシアンサンプル未検出警告（remove_cyan → UI 警告）。
-        // 将来ここに防御を追加したら、このテストの期待を反転させること。
-        let crop = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
-        let to_px = |mm: f64| layout::mm_to_px(mm).round() as u32;
-        // ガイド線の位置は crop 幾何の正本（inner_left_in_crop_mm）から導出する
-        let inner_left_mm = inner_left_in_crop_mm();
-        let inner_bottom_mm = inner_left_mm + layout::INNER_SIZE;
-        let yb = to_px(inner_bottom_mm - layout::GUIDE_BASELINE_OFFSET_MM);
-        let mut img = make_image(crop, crop, Rgba([255, 255, 255, 255]));
-        // ベースラインガイド相当: 内枠幅いっぱい・太さ3px の黒線（モノクロ印刷の代理）
-        for y in yb..yb + 3 {
-            for x in to_px(inner_left_mm)..to_px(inner_bottom_mm) {
-                img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
-            }
-        }
-        let (binary, quality) = binarize_with_quality(&img);
-        assert!(
-            !quality.needs_review,
-            "境界非接触のガイド線では要確認が立たない（現状仕様）"
-        );
-        assert!(quality.kept_components >= 1, "ガイド線成分が生き残る（現状仕様）");
-        let paths = vectorize_binary(&binary, crop, crop);
-        assert!(!paths.is_empty(), "ガイド線が非空グリフとして混入する（現状仕様）");
     }
 
     #[test]
