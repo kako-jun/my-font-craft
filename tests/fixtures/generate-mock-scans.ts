@@ -362,13 +362,16 @@ async function generatePage(
             drawCellEmptyReviewStroke(ctx, pos.x, pos.y);
           } else {
             // 句読点はフォントグリフのインクが極端に小さく、0.75em 描画だと
-            // 空マス判定（内側60%で黒2%未満）と 2.1% vs 2.0% の際どい勝負になる。
-            // 手書きの句読点はフォントより相対的に大きく書かれるのが実態なので、
-            // 1.0em で描いて閾値境界から離す（#111 metrics ページで使用）
-            const scale = '、。'.includes(char) ? 1.0 : 0.75;
+            // 空マス判定（黒2%未満）と際どい勝負になる。手書きの句読点はフォントより
+            // 相対的に大きく書かれるのが実態なので、1.0em で描いて閾値境界から離す
+            // （#111 metrics ページで使用）。v4（#142）は黒枠の内側全体が字の領域で、
+            // フォントの「、」は枠の下端いっぱいに乗るため、手書きで枠の下端に張り付かないよう
+            // 0.07em だけ上へ寄せる（ベースラインの少し下〜上に収まる位置）
+            const isPunct = '、。'.includes(char);
+            const scale = isPunct ? 1.0 : 0.75;
             const fontSize = px(GLYPH_BOX_SIZE * scale);
             const cx = px(pos.x + CELL_SIZE / 2);
-            const cy = px(pos.y + CELL_SIZE / 2);
+            const cy = px(pos.y + CELL_SIZE / 2) - (isPunct ? fontSize * 0.07 : 0);
             if (glyphJitterSeed !== undefined) {
               // 手書き風揺らぎ（#113 軸1）。セルごとに決定的な seed で振る
               const cellRand = mulberry32(glyphJitterSeed * 100003 + charIdx * 131 + pageIdx * 17);
