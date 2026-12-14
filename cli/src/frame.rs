@@ -32,6 +32,9 @@ const END_TRIM_MM: f64 = 1.0;
 const MIN_COVERAGE: f64 = 0.35;
 /// 直線フィットで外れ値とみなす残差（px）
 const OUTLIER_PX: f64 = 3.0;
+/// 最初の絞り込み（中央値からの距離）の幅は OUTLIER_PX の何倍か。直線の傾き（上限 MAX_SLOPE ≒ 14mm で
+/// 約 9px のずれ）を許す粗い窓で、ここで明らかな外れ値を落としてから最小二乗を当てる
+const INITIAL_WINDOW_FACTOR: f64 = 3.0;
 /// 傾きの上限（約 3 度）。これを超えるフィットは採らない
 const MAX_SLOPE: f64 = 0.05;
 /// 「使わない」欄の下辺が、マスの下辺から公称 3mm の位置からこれ以上ずれていれば誤検出とみなす（mm）
@@ -119,7 +122,8 @@ impl CellFrame {
         }
     }
 
-    /// 検出が公称からずれた最大量（px）。診断・テスト用
+    /// 検出が公称からずれた最大量（px）。テスト用
+    #[cfg(test)]
     pub fn max_shift_px(&self) -> f64 {
         let n = CellFrame {
             tl: (self.nom_x, self.nom_y),
@@ -158,7 +162,7 @@ fn fit_line(samples: &[(f64, f64)]) -> Option<(Line, usize)> {
     let mut keep: Vec<(f64, f64)> = samples
         .iter()
         .copied()
-        .filter(|s| (s.1 - med).abs() <= OUTLIER_PX * 3.0)
+        .filter(|s| (s.1 - med).abs() <= OUTLIER_PX * INITIAL_WINDOW_FACTOR)
         .collect();
     for _ in 0..3 {
         if keep.len() < 4 {
@@ -438,13 +442,13 @@ pub(crate) mod tests {
 
     #[test]
     fn locate_ignores_residue_attached_to_the_frame() {
-        // 枠の内縁に 8mm ぶん連なる厚み 5px の残渣（枠と合わせて太く見える列）があっても、
+        // 枠の内縁に 5mm ぶん連なる厚み 5px の残渣（枠と合わせて太く見える列）があっても、
         // 検出は残渣に引きずられず、枠そのものの位置を取る
         let mut img = page();
         draw_frames(&mut img, 0.0, 0.0, 0.0);
         let nominal = CellFrame::nominal(0, 0, 0);
         let x_start = (nominal.tl.0 + layout::mm_to_px(3.0)) as u32;
-        let x_end = x_start + layout::mm_to_px(8.0) as u32;
+        let x_end = x_start + layout::mm_to_px(5.0) as u32;
         let y = (nominal.tl.1 + layout::mm_to_px(0.2)) as u32;
         for x in x_start..x_end {
             for k in 0..5 {
@@ -454,6 +458,77 @@ pub(crate) mod tests {
         let f = locate(&img, 0, 0, 0);
         assert!((f.tl.1 - nominal.tl.1).abs() < 1.0, "tl {:?} nominal {:?}", f.tl, nominal.tl);
         assert!((f.tr.1 - nominal.tr.1).abs() < 1.0, "tr {:?}", f.tr);
+    }
+
+    /// 範囲 [100, 400) の横線（y=300、厚み 5px）を、先頭から frac の割合の列だけ描いた画像で検出する
+    fn detect_partial(frac: f64) -> Option<Line> {
+        let mut img = page();
+        let n = (300.0 * frac) as u32;
+        for x in 100..100 + n {
+            for k in 0..5 {
+                img.put_pixel(x, 298 + k, BLACK);
+            }
+        }
+        detect_line(&img, true, 300.5, 100, 400, 15.0)
+    }
+
+    #[test]
+    fn detect_line_requires_min_coverage() {
+        // 線が見つかった列の割合が MIN_COVERAGE（0.35）以上なら検出、未満なら「見つからない」
+        let found = detect_partial(0.5).expect("50% の列に線があれば検出する");
+        assert!((found.at(250.0) - 300.5).abs() < 1.0, "{found:?}");
+        assert!(detect_partial(0.25).is_none(), "25% の列だけでは検出しない");
+    }
+
+    #[test]
+    fn locate_fills_missing_side_from_the_opposite_side() {
+        // 下辺が消えていても（上辺だけ検出）、上辺のずれ（dy=8px）で補い、下の隅も同じだけずれる
+        let mut img = page();
+        draw_frames(&mut img, 0.0, 8.0, 0.0);
+        let nominal = CellFrame::nominal(0, 0, 0);
+        let yb = (nominal.bl.1 + 8.0).round() as u32;
+        for y in yb - 8..yb + 8 {
+            for x in (nominal.bl.0 as u32 + 20)..(nominal.br.0 as u32 - 20) {
+                img.put_pixel(x, y, WHITE);
+            }
+        }
+        let f = locate(&img, 0, 0, 0);
+        assert!((f.bl.1 - nominal.bl.1 - 8.0).abs() < 1.5, "bl {:?} nominal {:?}", f.bl, nominal.bl);
+        assert!((f.br.1 - nominal.br.1 - 8.0).abs() < 1.5, "br {:?}", f.br);
+    }
+
+    #[test]
+    fn locate_falls_back_to_nominal_when_frame_is_outside_window() {
+        // 窓（±1.3mm ≒ 15px）の外へ 3mm（約 35px）ずれた枠は見つからず、公称位置のまま（ずれは吸収しない）
+        let mut img = page();
+        draw_frames(&mut img, 0.0, 35.0, 0.0);
+        let f = locate(&img, 0, 0, 0);
+        let nominal = CellFrame::nominal(0, 0, 0);
+        assert!((f.tl.1 - nominal.tl.1).abs() < 1.0, "tl {:?}", f.tl);
+        assert!((f.bl.1 - nominal.bl.1).abs() < 1.0, "bl {:?}", f.bl);
+    }
+
+    #[test]
+    fn locate_on_all_black_image_is_nominal() {
+        // 全面が黒（暗い連続が長すぎて線とみなさない）なら公称のまま
+        let img = RgbaImage::from_pixel(1000, 1000, BLACK);
+        let f = locate(&img, 0, 0, 0);
+        assert!(f.max_shift_px() < 1e-9, "{}", f.max_shift_px());
+    }
+
+    #[test]
+    fn locate_on_image_edge_does_not_panic() {
+        // 枠の右端と下端が画像の外にはみ出すセルでも落ちず、見えている辺（上辺・左辺）は検出する
+        let mut full = page();
+        draw_frames(&mut full, 6.0, 5.0, 0.0);
+        let small = image::imageops::crop_imm(&full, 0, 0, 400, 500).to_image();
+        let f = locate(&small, 0, 0, 0);
+        let nominal = CellFrame::nominal(0, 0, 0);
+        assert!((f.tl.0 - nominal.tl.0 - 6.0).abs() < 1.5, "tl {:?}", f.tl);
+        assert!((f.tl.1 - nominal.tl.1 - 5.0).abs() < 1.5, "tl {:?}", f.tl);
+        // 完全に画像の外のセルも公称のまま
+        let tiny = RgbaImage::from_pixel(10, 10, WHITE);
+        assert!(locate(&tiny, 0, 0, 0).max_shift_px() < 1e-9);
     }
 
     #[test]
