@@ -20,6 +20,8 @@ macro_rules! log {
 pub mod ablate;
 pub mod layout;
 pub mod marker;
+#[cfg(feature = "marker-ratio")]
+pub mod marker_ratio;
 pub mod perspective;
 pub mod qr;
 pub mod frame;
