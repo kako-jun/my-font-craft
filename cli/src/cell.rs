@@ -448,9 +448,8 @@ fn measure_inner_black_ratio(img: &RgbaImage, margin_ratio: f64) -> f64 {
         gray
     };
     let gray = if crate::ablate::off("clahe") { gray } else { apply_clahe(&gray, w, h) };
-    let binary = binarize_hybrid(&gray, w, h);
-    let mut binary = if crate::ablate::off("open_close") { binary } else { morphological_open_close(&binary, w, h) };
-    // 孤立スペック除去: モルフォロジを生き残った小さな黒ブロブ（シアン残骸・点ノイズ）を消す。
+    let mut binary = binarize_hybrid(&gray, w, h);
+    // 孤立スペック除去: 二値化で残った小さな黒ブロブ（シアン残骸・点ノイズ）を消す。
     // これがないと数px角の残骸が複数あるだけで空欄セルが「非空」と誤判定され、空欄を黒グリフ化しうる。
     // 手書きストロークは連結成分が大きいので MIN_SPECK_AREA 程度では消えない（薄い細線でも面積は十分大きい）。
     if !crate::ablate::off("speck") {
@@ -1072,15 +1071,6 @@ pub(crate) fn apply_clahe_pub(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
 /// #136: セル二値化経路（vectorizer::binarize_with_quality）向けのハイブリッド二値化。
 pub(crate) fn binarize_hybrid_pub(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
     binarize_hybrid(gray, w, h)
-}
-
-/// Opening(Erode→Dilate)→Closing(Dilate→Erode)の一連処理
-/// Opening: 小さな黒ノイズを除去、Closing: 小さな白ノイズを埋める
-pub(crate) fn morphological_open_close(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    // Opening: Erode → Dilate
-    let opened = morphological_dilate(&morphological_erode(binary, w, h), w, h);
-    // Closing: Dilate → Erode
-    morphological_erode(&morphological_dilate(&opened, w, h), w, h)
 }
 
 /// インクブリード補正（#57）: 印刷+スキャンでストロークが肥大した分を 1px erosion で戻す。
@@ -2274,36 +2264,10 @@ mod tests {
     }
 
     #[test]
-    fn open_close_removes_noise_preserves_stroke() {
-        // 白背景に太いストローク（3×3黒ブロック）+ 孤立黒ノイズ1px
-        let w = 10u32;
-        let h = 10u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-
-        // 3×3の黒ブロック（太いストローク）を (3,3)-(5,5) に配置
-        for y in 3..6u32 {
-            for x in 3..6u32 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        // 孤立黒ノイズ1px を (0,0) に配置
-        binary[0] = 0;
-
-        let result = morphological_open_close(&binary, w, h);
-
-        // 孤立ノイズは消えるべき
-        assert_eq!(result[0], 255, "孤立黒ノイズがOpeningで消えるべき");
-
-        // 太いストロークの中心は保持されるべき
-        assert_eq!(result[(4 * w + 4) as usize], 0, "ストローク中心は保持されるべき");
-    }
-
-    #[test]
     fn morphological_empty_image() {
         // 0x0画像 → 空のVecを返す
         assert!(morphological_erode(&[], 0, 0).is_empty());
         assert!(morphological_dilate(&[], 0, 0).is_empty());
-        assert!(morphological_open_close(&[], 0, 0).is_empty());
     }
 
     // ── CLAHE テスト ──
