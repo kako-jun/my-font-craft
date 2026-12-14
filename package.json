@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "loop": "npx tsx tests/synthetic/loop.ts",
     "test:synthetic-matrix": "npx tsx tests/synthetic/matrix.ts",
+    "test:marker-compare": "npx tsx tests/synthetic/marker-compare.ts",
     "test:generate-fixtures": "npx tsx tests/fixtures/generate-mock-scans.ts",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",

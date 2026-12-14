@@ -17,6 +17,8 @@ default = []
 cli = ["clap"]
 # アブレーション（#144）: 段名指定で処理段を無効にできる検証用ビルド。本番バンドルには入れない
 ablate = []
+# 同心円（走査線比）マーカー検出のプロトタイプ（#145）。比較用の検証ビルドのみ。本番バンドルには入れない
+marker-ratio = []
 
 [dependencies]
 image = "0.25"
@@ -43,3 +45,8 @@ lto = true
 # opt-level="s" + lto=true で十分な最適化が効いているのでサイズ増は限定的
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
+
+[[example]]
+name = "marker_compare"
+path = "examples/marker_compare.rs"
+required-features = ["marker-ratio"]

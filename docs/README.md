@@ -19,6 +19,7 @@
 | [future-plans.md](./future-plans.md) | 将来の拡張・改良ネタ |
 | [synthetic-test-data.md](./synthetic-test-data.md) | 合成テストデータ生成器・段ごとの合否表 |
 | [self-improvement-loop.md](./self-improvement-loop.md) | 自己改善ループ（`npm run loop`）・指標の定義・試し刷り描画の共有 |
+| [marker-detection.md](./marker-detection.md) | マーカー検出の調査（実写 2 枚の棄却原因）と同心円（走査線比）との比較（#145） |
 
 ## クイックリンク
 
