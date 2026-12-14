@@ -1054,6 +1054,11 @@ h4 {
 
 /* 「使わない」印で除外した字の一覧（#142）。紙片の見た目は検分の紙片と揃える。
    リストの印（・）は DESIGN.md どおり残す */
+.unused-note {
+  /* 第2文は1つの塊として折り返し、語の途中（「す／でに」）で切れないようにする */
+  display: inline-block;
+}
+
 .unused-list__item {
   line-height: 44px;
 }

@@ -122,6 +122,13 @@ export default function Upload(props: Props) {
       glyphStatuses().filter((g) => g.status !== 'empty' && !excludedChars().has(g.char)).length,
   );
 
+  // 除外一覧のうち、戻すとフォントにある字（読み込んだ既存フォント等）を置き換える字があるか
+  const unusedReplacesExisting = createMemo(() =>
+    unusedExcluded().some((item) =>
+      glyphStatuses().some((g) => g.unicode === item.unicode && g.status !== 'empty'),
+    ),
+  );
+
   function addMessage(msg: ProcessMessage) {
     setMessages((prev) => [...prev, msg]);
   }
@@ -579,7 +586,13 @@ export default function Upload(props: Props) {
           <h2>「使わない」印で除外した字を確認してください</h2>
           <div class="section__body">
             <p>
-              「使わない」欄に書き込みがあったため、フォントに入れていない字です。戻す字を選んでください。すでにフォントにある字は、戻すとこの字に置き換わります。
+              「使わない」欄に書き込みがあったため、フォントに入れていない字です。戻す字を選んでください。
+              <Show when={unusedReplacesExisting()}>
+                {' '}
+                <span class="unused-note">
+                  すでにフォントにある字は、戻すとこの字に置き換わります。
+                </span>
+              </Show>
             </p>
             <ul class="unused-list">
               <For each={unusedExcluded()}>
