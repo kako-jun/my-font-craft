@@ -51,9 +51,8 @@ test.describe('失敗系スキャン: マーカー欠落', () => {
 
     try {
       await withStageLogs(page, testInfo, async (logs) => {
-        await page.goto('/');
-        await page.getByRole('link', { name: '2. フォント作成', exact: true }).click();
-        await expect(page.locator('h2')).toContainText('フォントを作成する');
+        await page.goto('/upload');
+        await expect(page.locator('h1')).toContainText('フォントを作成する');
 
         await page.locator('#zip-input').setInputFiles(zipPath);
 
@@ -98,9 +97,8 @@ test.describe('失敗系スキャン: マーカー欠落＋印刷内容あり（
 
     try {
       await withStageLogs(page, testInfo, async (logs) => {
-        await page.goto('/');
-        await page.getByRole('link', { name: '2. フォント作成', exact: true }).click();
-        await expect(page.locator('h2')).toContainText('フォントを作成する');
+        await page.goto('/upload');
+        await expect(page.locator('h1')).toContainText('フォントを作成する');
 
         await page.locator('#zip-input').setInputFiles(zipPath);
 
