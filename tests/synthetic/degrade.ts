@@ -73,6 +73,11 @@ export const DEGRADE_PARAMS = {
     { sigma: 3, blurRadius: 0, gamma: 1.05 },
     { sigma: 8, blurRadius: 1, gamma: 1.2 },
   ],
+  /** ほこり（#144）: ページ全体に散らす小さな暗い点の個数と最大半径（px@300dpi。半径 1〜1.5 は面積 5〜9px） */
+  dust: [
+    { count: 1500, radiusMax: 1.5 },
+    { count: 4000, radiusMax: 2.2 },
+  ],
 } as const;
 
 function sev(s: Severity): 0 | 1 {
@@ -249,6 +254,25 @@ function applyScanner(img: RawImage, s: Severity, rand: () => number): void {
   boxBlur(img, p.blurRadius);
 }
 
+function applyDust(img: RawImage, s: Severity, rand: () => number): void {
+  const p = DEGRADE_PARAMS.dust[sev(s)];
+  const { w, h, data } = img;
+  for (let n = 0; n < p.count; n++) {
+    const cx = rand() * w;
+    const cy = rand() * h;
+    const r = 1 + rand() * (p.radiusMax - 1);
+    const dark = 30 + rand() * 60;
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
+      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > r * r) continue;
+        const o = (y * w + x) * 4;
+        data[o] = data[o + 1] = data[o + 2] = dark;
+      }
+    }
+  }
+}
+
 function distortOpts(
   trapezoid: number,
   rotateDeg: number,
@@ -286,6 +310,7 @@ export async function applyDegrades(
     find('desaturate') ||
     find('mono-print') ||
     find('scanner') ||
+    find('dust') ||
     find('tilt-shadow') ||
     find('blur');
 
@@ -302,6 +327,8 @@ export async function applyDegrades(
     if (mo) applyMono(img, mo.severity);
     const sc = find('scanner');
     if (sc) applyScanner(img, sc.severity, rand);
+    const du = find('dust');
+    if (du) applyDust(img, du.severity, rand);
     bytes = encodePng(img);
 
     const ts = find('tilt-shadow');

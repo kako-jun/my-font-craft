@@ -17,6 +17,7 @@ macro_rules! log {
     }
 }
 
+pub mod ablate;
 pub mod layout;
 pub mod marker;
 pub mod perspective;

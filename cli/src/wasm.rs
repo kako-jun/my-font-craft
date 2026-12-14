@@ -34,3 +34,10 @@ pub fn process_image(image_bytes: &[u8]) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(&result)
         .map_err(|e| JsValue::from_str(&format!("シリアライズエラー: {e}")))
 }
+
+/// アブレーション検証用: カンマ区切りの段名で処理段を無効にする（feature `ablate` のビルドだけに存在）
+#[cfg(feature = "ablate")]
+#[wasm_bindgen]
+pub fn set_disabled_stages(list: &str) -> Result<(), JsValue> {
+    crate::ablate::set(list).map_err(|e| JsValue::from_str(&e))
+}

@@ -442,18 +442,13 @@ fn measure_inner_black_ratio(img: &RgbaImage, margin_ratio: f64) -> f64 {
 
     // 画像全体でSauvola二値化（局所的な閾値を正しく計算するため）
     let gray = rgba_to_gray(img);
-    let gray = if detect_moire(&gray, w, h) {
+    let gray = if !crate::ablate::off("moire") && detect_moire(&gray, w, h) {
         median_filter_3x3(&gray, w, h)
     } else {
         gray
     };
-    let gray = apply_clahe(&gray, w, h);
+    let gray = if crate::ablate::off("clahe") { gray } else { apply_clahe(&gray, w, h) };
     let binary = binarize_hybrid(&gray, w, h);
-    let mut binary = morphological_open_close(&binary, w, h);
-    // 孤立スペック除去: モルフォロジを生き残った小さな黒ブロブ（シアン残骸・点ノイズ）を消す。
-    // これがないと数px角の残骸が複数あるだけで空欄セルが「非空」と誤判定され、空欄を黒グリフ化しうる。
-    // 手書きストロークは連結成分が大きいので MIN_SPECK_AREA 程度では消えない（薄い細線でも面積は十分大きい）。
-    remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
 
     // 内側領域のみカウント
     let mut black_count = 0u32;
@@ -478,9 +473,8 @@ fn measure_inner_black_ratio(img: &RgbaImage, margin_ratio: f64) -> f64 {
 // ── セル品質ゲート（#110: 連結成分分析による枠残渣の決定論的除去） ──
 
 /// 品質ゲートの境界帯の幅（px）。
-/// モルフォロジ Closing の最終 Erosion は「画像外=白」扱いのため、二値化後の
-/// 最外周1pxは常に白になる。境界から侵入した枠・罫線残渣は必ず2px目以降に
-/// 残るので、帯を2pxにして「境界接触」を判定する。
+/// 境界から侵入した枠・罫線残渣は、補間（枠への吸着 crop の双線形補間）で最外周1pxが
+/// 薄れても2px目まで残るので、帯を2pxにして「境界接触」を判定する。
 const GATE_BORDER_BAND: u32 = 2;
 
 /// 境界接触成分を「はみ出した手書きストローク」とみなして保護する面積比の下限。
@@ -510,7 +504,6 @@ pub struct CellQuality {
     /// ゲート通過後に残った黒連結成分の数
     pub kept_components: usize,
     /// ゲート通過後のインク率（黒画素 / セル全画素）。
-    /// ゲートはインクブリード補正（1px erosion）より前に走るため、これは補正**前**の計測値
     pub ink_ratio: f64,
     /// 要確認フラグ。真なら review UI で「要確認」として見せる（黙って空に倒さない）
     pub needs_review: bool,
@@ -529,7 +522,7 @@ impl CellQuality {
     }
 }
 
-/// セル品質ゲート: 二値化・モルフォロジ後の binary（0=黒/255=白）に対して
+/// セル品質ゲート: 二値化後の binary（0=黒/255=白）に対して
 /// 8近傍ラベリングで黒連結成分を列挙し、以下を適用する。
 ///
 /// 1. **境界接触成分の除去** — セル外周 GATE_BORDER_BAND px の帯に触れる成分は
@@ -539,7 +532,7 @@ impl CellQuality {
 ///    帯内でも面積 < MIN_SPECK_AREA の微小成分はスペックノイズ扱いに降格して除去し、
 ///    それ単独では needs_review を立てない（エッジのダストでの偽陽性を防ぐ）。
 /// 2. **面積フィルタ** — 境界に触れない成分でも面積 < MIN_SPECK_AREA は
-///    スペックノイズとして除去（remove_small_black_components の一般化）。
+///    スペックノイズとして除去。
 /// 3. **品質スコア** — 除去数・除去面積比・残成分数・インク率から needs_review を決める。
 ///    条件（保守的）: 境界接触除去が発生 / 保護したはみ出しストロークがある /
 ///    除去面積比 > GATE_REVIEW_REMOVED_AREA_RATIO / 除去の結果 残成分がゼロ化。
@@ -659,80 +652,16 @@ pub fn apply_cell_quality_gate(binary: &mut [u8], w: u32, h: u32) -> CellQuality
         removed_components,
         removed_area_ratio,
         kept_components,
-        // 注意: ゲートはインクブリード補正（1px erosion）より前に走るため、
-        // ink_ratio は補正前の計測値（最終グリフのインク率より少し大きめに出る）
         ink_ratio: kept_area as f64 / total,
         needs_review,
     }
 }
 
-/// 空欄判定用スペック除去のしきい値（連結成分の面積、px）。
-/// 想定する残骸は 3px 角程度（面積 9）のシアン点ノイズなので、面積 9 以下（< 10）だけを消す。
+/// 品質ゲートの面積フィルタのしきい値（連結成分の面積、px）。
+/// 想定する残骸は 3px 角程度（面積 9）の点ノイズなので、面積 9 以下（< 10）だけを消す。
 /// 必要十分な最小値に絞ることで、かすれた細線が断片化しても消し過ぎないようにする。
 /// 手書きの細線は連結成分が長く面積が十分大きいため、この値では消えない。
 const MIN_SPECK_AREA: u32 = 10;
-
-/// 面積が min_area 未満の黒連結成分（4近傍）を白で塗りつぶす。
-/// binary は 0=黒(前景) / 非0=白(背景) の規約。
-fn remove_small_black_components(binary: &mut [u8], w: u32, h: u32, min_area: u32) {
-    let n = (w as usize) * (h as usize);
-    if binary.len() < n {
-        return;
-    }
-    let mut visited = vec![false; n];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut comp: Vec<usize> = Vec::new();
-
-    for start in 0..n {
-        if visited[start] || binary[start] != 0 {
-            continue;
-        }
-        comp.clear();
-        stack.clear();
-        stack.push(start);
-        visited[start] = true;
-
-        while let Some(idx) = stack.pop() {
-            comp.push(idx);
-            let x = (idx as u32) % w;
-            let y = (idx as u32) / w;
-            if x > 0 {
-                let ni = idx - 1;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-            if x + 1 < w {
-                let ni = idx + 1;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-            if y > 0 {
-                let ni = idx - w as usize;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-            if y + 1 < h {
-                let ni = idx + w as usize;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-        }
-
-        if (comp.len() as u32) < min_area {
-            for &idx in &comp {
-                binary[idx] = 255; // 白に倒す
-            }
-        }
-    }
-}
 
 // ── CLAHE（ローカルコントラスト正規化） ──
 
@@ -992,72 +921,6 @@ fn rect_sum(integral: &[i64], w: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> i64
     br + tl - top - left
 }
 
-// ── モルフォロジカル処理 ──
-
-/// 3×3カーネルのErosion（収縮）: 近傍に白(255)があれば白にする
-/// 黒領域を収縮させ、孤立黒ノイズを除去する
-fn morphological_erode(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let n = (w * h) as usize;
-    if n == 0 {
-        return vec![];
-    }
-    let mut out = vec![0u8; n];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let mut has_white = false;
-            'kernel: for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let nx = x + dx;
-                    let ny = y + dy;
-                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                        // 画像外は白とみなす
-                        has_white = true;
-                        break 'kernel;
-                    }
-                    if binary[(ny as u32 * w + nx as u32) as usize] == 255 {
-                        has_white = true;
-                        break 'kernel;
-                    }
-                }
-            }
-            let idx = (y as u32 * w + x as u32) as usize;
-            out[idx] = if has_white { 255 } else { 0 };
-        }
-    }
-    out
-}
-
-/// 3×3カーネルのDilation（膨張）: 近傍に黒(0)があれば黒にする
-/// 黒領域を膨張させ、孤立白ノイズを埋める
-fn morphological_dilate(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let n = (w * h) as usize;
-    if n == 0 {
-        return vec![];
-    }
-    let mut out = vec![255u8; n];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let mut has_black = false;
-            'kernel: for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let nx = x + dx;
-                    let ny = y + dy;
-                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                        continue;
-                    }
-                    if binary[(ny as u32 * w + nx as u32) as usize] == 0 {
-                        has_black = true;
-                        break 'kernel;
-                    }
-                }
-            }
-            let idx = (y as u32 * w + x as u32) as usize;
-            out[idx] = if has_black { 0 } else { 255 };
-        }
-    }
-    out
-}
-
 // ── vectorizer モジュール向けの公開再エクスポート ──
 // cell.rs の内部ヘルパは pub(crate) だが、vectorizer から同一パイプラインで
 // 呼びたいので薄いラッパを用意する。
@@ -1070,35 +933,6 @@ pub(crate) fn apply_clahe_pub(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
 /// #136: セル二値化経路（vectorizer::binarize_with_quality）向けのハイブリッド二値化。
 pub(crate) fn binarize_hybrid_pub(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
     binarize_hybrid(gray, w, h)
-}
-
-/// Opening(Erode→Dilate)→Closing(Dilate→Erode)の一連処理
-/// Opening: 小さな黒ノイズを除去、Closing: 小さな白ノイズを埋める
-pub(crate) fn morphological_open_close(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    // Opening: Erode → Dilate
-    let opened = morphological_dilate(&morphological_erode(binary, w, h), w, h);
-    // Closing: Dilate → Erode
-    morphological_erode(&morphological_dilate(&opened, w, h), w, h)
-}
-
-/// インクブリード補正（#57）: 印刷+スキャンでストロークが肥大した分を 1px erosion で戻す。
-///
-/// バリデーション前提: 手書きの細画を潰さないよう、erosion で黒ピクセルが 50% 未満に
-/// 減ったらストロークが細すぎる（1px幅）と判断して補正を無効化する。
-pub(crate) fn compensate_ink_bleed(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    // binary は Sauvola 出力形式（0=黒, 255=白）
-    let before_black = binary.iter().filter(|&&v| v == 0).count();
-    if before_black < 8 {
-        // ほぼ空白セル: 補正しても無意味
-        return binary.to_vec();
-    }
-    let eroded = morphological_erode(binary, w, h);
-    let after_black = eroded.iter().filter(|&&v| v == 0).count();
-    if (after_black as f64) / (before_black as f64) < 0.5 {
-        // 細すぎるストローク保護: 補正をキャンセル
-        return binary.to_vec();
-    }
-    eroded
 }
 
 // ── モアレパターン検出・除去 ──
@@ -1188,53 +1022,6 @@ mod tests {
             unused_mark: unused,
             unused_ratio: if unused { 0.2 } else { 0.0 },
         }
-    }
-
-    // ── インクブリード補正のテスト (#57) ──
-
-    #[test]
-    fn compensate_ink_bleed_shrinks_thick_stroke() {
-        // 12×12 に 7×7 の太めストロークを置くと erosion で 5×5 (25/49=51%) まで縮小。
-        // 50% 以上残るので補正が適用される。
-        let w = 12u32;
-        let h = 12u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        for y in 2..9 {
-            for x in 2..9 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        let before_black = binary.iter().filter(|&&v| v == 0).count();
-        let out = compensate_ink_bleed(&binary, w, h);
-        let after_black = out.iter().filter(|&&v| v == 0).count();
-        assert!(after_black < before_black, "太いストロークは erosion で縮小するはず");
-        assert_eq!(after_black, 25, "7x7 の 1px erosion 後は 5x5 = 25px");
-    }
-
-    #[test]
-    fn compensate_ink_bleed_preserves_thin_stroke() {
-        // 1px 幅の縦棒は erosion でほぼ消える → 50% ガードで補正キャンセル、原形が維持される
-        let w = 9u32;
-        let h = 9u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        for y in 1..8 {
-            binary[(y * w + 4) as usize] = 0;
-        }
-        let original = binary.clone();
-        let out = compensate_ink_bleed(&binary, w, h);
-        assert_eq!(out, original, "細すぎるストロークは補正キャンセルで原形保持");
-    }
-
-    #[test]
-    fn compensate_ink_bleed_ignores_empty_cell() {
-        // 空白セル（黒<8）は早期リターンで無変更
-        let w = 9u32;
-        let h = 9u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        binary[0] = 0; // 1ピクセルだけ黒
-        let original = binary.clone();
-        let out = compensate_ink_bleed(&binary, w, h);
-        assert_eq!(out, original, "ほぼ空白のセルは補正しない");
     }
 
     fn make_uniform_image(w: u32, h: u32, color: Rgba<u8>) -> RgbaImage {
@@ -1615,49 +1402,6 @@ mod tests {
         let mut img = paper_image(235);
         paint(&mut img, 0, 0, 50, 50, 20); // 手書き（輝度100未満）はモードに数えない
         assert_eq!(estimate_paper_luma(&img), 235.0);
-    }
-
-    // ── remove_small_black_components ──
-
-    #[test]
-    fn remove_small_components_drops_specks_keeps_strokes() {
-        // 20x20 白(255)背景に、2x2 の小スペック(面積4)と 6x6 のブロック(面積36)を置く。
-        // MIN_SPECK_AREA=10 未満の小スペックだけ消え、大きいブロックは残るべき。
-        let w = 20u32;
-        let h = 20u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        // スペック: (1,1)..(3,3)
-        for y in 1..3 {
-            for x in 1..3 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        // ブロック: (10,10)..(16,16)
-        for y in 10..16 {
-            for x in 10..16 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
-
-        // スペックは消えている
-        assert_eq!(binary[(w + 1) as usize], 255, "面積4のスペックは消えるべき");
-        // ブロックは残っている
-        assert_eq!(binary[(12 * w + 12) as usize], 0, "面積36のブロックは残るべき");
-    }
-
-    #[test]
-    fn remove_small_components_keeps_thin_stroke() {
-        // かすれ細線の代理: 1px 幅・長さ15 の横線（面積15）。MIN_SPECK_AREA=10 では消えないこと。
-        // 手書きストロークが断片化しても連結していれば残る、を保証するための回帰テスト。
-        let w = 20u32;
-        let h = 20u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        for x in 2..17 {
-            binary[(10 * w + x) as usize] = 0;
-        }
-        remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
-        assert_eq!(binary[(10 * w + 9) as usize], 0, "面積15の細線は残るべき");
     }
 
     // ── apply_cell_quality_gate（#110: セル品質ゲート） ──
@@ -2239,69 +1983,6 @@ mod tests {
         assert_eq!(rect_sum(&integral, 3, 0, 0, 2, 2), 9);
         // (1,1)〜(2,2)の右下4ピクセル = 4
         assert_eq!(rect_sum(&integral, 3, 1, 1, 2, 2), 4);
-    }
-
-    // ── モルフォロジカル処理テスト ──
-
-    #[test]
-    fn erode_removes_isolated_black_pixel() {
-        // 白背景に孤立1pxの黒点 → Erodeで消える
-        let w = 5u32;
-        let h = 5u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        binary[(2 * w + 2) as usize] = 0; // 中央に黒1px
-        let result = morphological_erode(&binary, w, h);
-        // 孤立黒点は周囲が白なので白に変わる
-        assert_eq!(result[(2 * w + 2) as usize], 255, "孤立黒点がErodeで消えるべき");
-        // 全体が白であること
-        assert!(result.iter().all(|&v| v == 255), "全ピクセルが白であるべき");
-    }
-
-    #[test]
-    fn dilate_removes_isolated_white_pixel() {
-        // 黒背景に孤立1pxの白点 → Dilateで消える
-        let w = 5u32;
-        let h = 5u32;
-        let mut binary = vec![0u8; (w * h) as usize];
-        binary[(2 * w + 2) as usize] = 255; // 中央に白1px
-        let result = morphological_dilate(&binary, w, h);
-        // 孤立白点は周囲が黒なので黒に変わる
-        assert_eq!(result[(2 * w + 2) as usize], 0, "孤立白点がDilateで消えるべき");
-        // 全体が黒であること
-        assert!(result.iter().all(|&v| v == 0), "全ピクセルが黒であるべき");
-    }
-
-    #[test]
-    fn open_close_removes_noise_preserves_stroke() {
-        // 白背景に太いストローク（3×3黒ブロック）+ 孤立黒ノイズ1px
-        let w = 10u32;
-        let h = 10u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-
-        // 3×3の黒ブロック（太いストローク）を (3,3)-(5,5) に配置
-        for y in 3..6u32 {
-            for x in 3..6u32 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        // 孤立黒ノイズ1px を (0,0) に配置
-        binary[0] = 0;
-
-        let result = morphological_open_close(&binary, w, h);
-
-        // 孤立ノイズは消えるべき
-        assert_eq!(result[0], 255, "孤立黒ノイズがOpeningで消えるべき");
-
-        // 太いストロークの中心は保持されるべき
-        assert_eq!(result[(4 * w + 4) as usize], 0, "ストローク中心は保持されるべき");
-    }
-
-    #[test]
-    fn morphological_empty_image() {
-        // 0x0画像 → 空のVecを返す
-        assert!(morphological_erode(&[], 0, 0).is_empty());
-        assert!(morphological_dilate(&[], 0, 0).is_empty());
-        assert!(morphological_open_close(&[], 0, 0).is_empty());
     }
 
     // ── CLAHE テスト ──

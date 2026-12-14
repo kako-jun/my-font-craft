@@ -13,6 +13,7 @@
 | シードを指定                                                                  | `npm run loop -- --seeds 0x141,0x142`                 |
 | 取り置きシードで実行（合否を決めるときだけ）                                  | `npm run loop -- --holdout`                           |
 | 劣化の強さ 2（実写の範囲を超える）も含める                                    | `npm run loop -- --full`                              |
+| 処理段を無効にして測る（アブレーション #144。feature `ablate` の WASM が要る） | `npm run loop -- --ablate tps,wb`（出力は `loop-out/dev-ablate-<段名>/`） |
 
 前提: WASM がビルド済み（`cd cli && wasm-pack build --target web --out-dir ../src/wasm`）。
 終了コードは常に 0（落ちる段を出すのが目的。合否は表で読む）。
