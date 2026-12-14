@@ -1370,6 +1370,223 @@ mod tests {
         assert_eq!(unused_region_ratio(&img, 0, 0, 10, 10, 0.0), 0.0);
     }
 
+    // ── 「使わない」欄の判定: 実際の欄の座標で測る境界値・形・ずれ（#142 テスト観点） ──
+
+    /// 実際の欄（cell 0,0,I0）の判定領域の px 矩形 (x0, y0, x1, y1)。measure_unused_box_ratio と同じ丸め
+    fn unused_region_px() -> (u32, u32, u32, u32) {
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let y_mm = mm_y + layout::CELL_SIZE;
+        let m = layout::UNUSED_INNER_MARGIN_MM;
+        (
+            layout::mm_to_px(mm_x + m).round() as u32,
+            layout::mm_to_px(y_mm + m).round() as u32,
+            layout::mm_to_px(mm_x + layout::CELL_SIZE - m).round() as u32,
+            layout::mm_to_px(y_mm + layout::UNUSED_HEIGHT - m).round() as u32,
+        )
+    }
+
+    /// セル(0,0,I0) の欄を含む、紙の白が一様な 700×700px の画像
+    fn unused_page(paper: u8) -> RgbaImage {
+        make_uniform_image(700, 700, Rgba([paper, paper, paper, 255]))
+    }
+
+    fn measure_page(img: &RgbaImage, paper: f64) -> f64 {
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        measure_unused_box_ratio(img, mm_x, mm_y + layout::CELL_SIZE, paper)
+    }
+
+    #[test]
+    fn unused_box_area_boundary_around_3_percent() {
+        // 判定領域の左端から n 列を全高で塗る。面積比が 3% 未満の最大の n は書き込みなし、
+        // 3% 以上の最小の n は書き込みあり（合成欄で 2.9% / 3.1% 付近を踏む）
+        let (x0, y0, x1, y1) = unused_region_px();
+        let w = (x1 - x0) as f64;
+        let n_ok = (layout::UNUSED_INK_AREA_MIN * w).ceil() as u32; // 3% 以上になる最小の列数
+        let n_ng = n_ok - 1;
+
+        for (n, expect_mark) in [(n_ng, false), (n_ok, true)] {
+            let mut img = unused_page(240);
+            paint(&mut img, x0, y0, x0 + n, y1, 20);
+            let ratio = measure_page(&img, 240.0);
+            assert_eq!(
+                ratio >= layout::UNUSED_INK_AREA_MIN,
+                expect_mark,
+                "n={n} ratio={ratio:.4} (下限 {})",
+                layout::UNUSED_INK_AREA_MIN
+            );
+        }
+        // 0.029 / 0.031 を直接またぐこと（粒度が粗すぎて境界を踏めていない退行の検知）
+        let r_ng = n_ng as f64 / w;
+        let r_ok = n_ok as f64 / w;
+        assert!(r_ng < 0.03 && r_ng > 0.024, "r_ng={r_ng}");
+        assert!(r_ok >= 0.03 && r_ok < 0.037, "r_ok={r_ok}");
+    }
+
+    #[test]
+    fn unused_box_density_boundary_024_026_on_full_box() {
+        // 紙の白 200 で、欄全面を相対濃度 0.24 / 0.26 に塗る（輝度 152 / 148）
+        let (x0, y0, x1, y1) = unused_region_px();
+        for (luma, expect_mark) in [(152u8, false), (148u8, true)] {
+            let mut img = unused_page(200);
+            paint(&mut img, x0, y0, x1, y1, luma);
+            let ratio = measure_page(&img, 200.0);
+            assert_eq!(
+                ratio >= layout::UNUSED_INK_AREA_MIN,
+                expect_mark,
+                "luma={luma} ratio={ratio:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn unused_box_shadow_gradient_is_not_a_mark() {
+        // 影: 欄の左から右へ紙の白 240 → 輝度 200（相対濃度 最大 約0.17）の勾配
+        let (x0, y0, x1, y1) = unused_region_px();
+        let mut img = unused_page(240);
+        for x in x0..x1 {
+            let t = (x - x0) as f64 / (x1 - x0) as f64;
+            let v = (240.0 - 40.0 * t).round() as u8;
+            paint(&mut img, x, y0, x + 1, y1, v);
+        }
+        assert_eq!(measure_page(&img, 240.0), 0.0);
+    }
+
+    #[test]
+    fn unused_box_wrinkle_lines_are_not_a_mark() {
+        // シワ: 紙の白 240 に対し輝度 205（相対濃度 約0.146）の細い筋が数本
+        let (x0, y0, x1, _y1) = unused_region_px();
+        let mut img = unused_page(240);
+        for k in 0..4 {
+            let y = y0 + 3 + k * 4;
+            paint(&mut img, x0, y, x1, y + 2, 205);
+        }
+        assert_eq!(measure_page(&img, 240.0), 0.0);
+    }
+
+    #[test]
+    fn unused_box_light_pencil_boundary() {
+        // 薄い鉛筆の太い塗り: 紙の白 230 に対し相対濃度 0.30（輝度 161）は書き込み、
+        // 0.20（輝度 184）は書き込みでない（欄全面を塗った場合）
+        let (x0, y0, x1, y1) = unused_region_px();
+        let mut dark = unused_page(230);
+        paint(&mut dark, x0, y0, x1, y1, 161);
+        assert!(measure_page(&dark, 230.0) >= layout::UNUSED_INK_AREA_MIN);
+        let mut faint = unused_page(230);
+        paint(&mut faint, x0, y0, x1, y1, 184);
+        assert_eq!(measure_page(&faint, 230.0), 0.0);
+    }
+
+    #[test]
+    fn unused_box_thin_horizontal_line_is_a_mark() {
+        // 細い横線 1 本（幅 0.3mm・欄の端から端まで）は面積比が十分大きい（約 18%）
+        let (x0, y0, x1, y1) = unused_region_px();
+        let mut img = unused_page(240);
+        let t = layout::mm_to_px(0.3).round() as u32;
+        let ym = (y0 + y1) / 2;
+        paint(&mut img, x0, ym, x1, ym + t, 10);
+        let ratio = measure_page(&img, 240.0);
+        assert!(ratio >= layout::UNUSED_INK_AREA_MIN, "ratio={ratio}");
+    }
+
+    #[test]
+    fn unused_box_vertical_stroke_0_5mm_is_a_mark() {
+        // ボールペンの縦線（幅 0.5mm・欄の判定領域の全高）も書き込み
+        let (x0, y0, x1, y1) = unused_region_px();
+        let mut img = unused_page(240);
+        let t = layout::mm_to_px(0.5).round() as u32;
+        let xm = (x0 + x1) / 2;
+        paint(&mut img, xm, y0, xm + t, y1, 10);
+        let ratio = measure_page(&img, 240.0);
+        assert!(ratio >= layout::UNUSED_INK_AREA_MIN, "ratio={ratio}");
+    }
+
+    #[test]
+    fn unused_box_dot_size_boundary() {
+        // 点: 直径 1.2mm のペン先の点は書き込み、直径 0.5mm の塵は書き込みでない
+        let (x0, y0, x1, y1) = unused_region_px();
+        let cx = ((x0 + x1) / 2) as f64;
+        let cy = ((y0 + y1) / 2) as f64;
+        let dot = |diam_mm: f64| {
+            let mut img = unused_page(240);
+            let r = layout::mm_to_px(diam_mm) / 2.0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let d = ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt();
+                    if d <= r {
+                        img.put_pixel(x, y, Rgba([10, 10, 10, 255]));
+                    }
+                }
+            }
+            measure_page(&img, 240.0)
+        };
+        assert!(dot(1.2) >= layout::UNUSED_INK_AREA_MIN, "1.2mm の点");
+        assert!(dot(0.5) < layout::UNUSED_INK_AREA_MIN, "0.5mm の塵");
+    }
+
+    /// 実際の欄の枠（線幅 FRAME_LINE_WIDTH・公称位置が中心）を、(dx, dy) mm ずらして黒く描く。
+    /// template.rs の draw_frame と同じ形（欄そのものと、その上辺を兼ねる黒枠の下辺）
+    fn draw_unused_frames_shifted(img: &mut RgbaImage, dx_mm: f64, dy_mm: f64) {
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let half = layout::FRAME_LINE_WIDTH / 2.0;
+        let t = layout::mm_to_px(layout::FRAME_LINE_WIDTH).round().max(1.0) as u32;
+        for (y_mm, h_mm) in [
+            (mm_y, layout::CELL_SIZE),
+            (mm_y + layout::CELL_SIZE, layout::UNUSED_HEIGHT),
+        ] {
+            let x0 = layout::mm_to_px(mm_x + dx_mm - half).round() as u32;
+            let y0 = layout::mm_to_px(y_mm + dy_mm - half).round() as u32;
+            let x1 = layout::mm_to_px(mm_x + dx_mm + layout::CELL_SIZE + half).round() as u32;
+            let y1 = layout::mm_to_px(y_mm + dy_mm + h_mm + half).round() as u32;
+            paint(img, x0, y0, x1, y0 + t, 0);
+            paint(img, x0, y1 - t, x1, y1, 0);
+            paint(img, x0, y0, x0 + t, y1, 0);
+            paint(img, x1 - t, y0, x1, y1, 0);
+        }
+    }
+
+    #[test]
+    fn unused_box_frame_shifted_up_to_half_mm_is_not_a_mark() {
+        // 台形補正の残差で欄の枠が公称位置から 0.5mm ずれても、枠線を書き込みと誤判定しない
+        let step = 0.5;
+        for dx in [-step, 0.0, step] {
+            for dy in [-step, 0.0, step] {
+                let mut img = unused_page(255);
+                draw_unused_frames_shifted(&mut img, dx, dy);
+                let ratio = measure_page(&img, 255.0);
+                assert!(
+                    ratio < layout::UNUSED_INK_AREA_MIN,
+                    "枠が ({dx},{dy})mm ずれたとき枠線を書き込み判定した: ratio={ratio:.4}"
+                );
+            }
+        }
+    }
+
+    // ── 「字あり」判定の外周 5% ──
+
+    #[test]
+    fn ink_region_excludes_outer_5_percent_band() {
+        // 切り出し 158px 四方。外周 5%（8px）の帯だけにある黒（枠の写り込み想定）は字ありにしない
+        let size = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
+        let band = (size as f64 * INK_REGION_MARGIN_RATIO).round() as u32;
+        let mut img = make_uniform_image(size, size, Rgba([255, 255, 255, 255]));
+        paint(&mut img, 0, 0, band, size, 0); // 左の帯
+        paint(&mut img, 0, size - band, size, size, 0); // 下の帯
+        // 二値化の縁の滲みで数画素は内側に入りうる。字あり閾値（2%）に対して無視できること
+        let ratio = measure_inner_black_ratio(&img, INK_REGION_MARGIN_RATIO);
+        assert!(ratio < 0.001, "ratio={ratio}");
+    }
+
+    #[test]
+    fn ink_region_counts_punctuation_just_inside_the_band() {
+        // 枠の隅に書く「、」相当（帯のすぐ内側の 30px 角）は字あり
+        let size = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
+        let band = (size as f64 * INK_REGION_MARGIN_RATIO).round() as u32;
+        let mut img = make_uniform_image(size, size, Rgba([255, 255, 255, 255]));
+        paint(&mut img, band, size - band - 30, band + 30, size - band, 0);
+        let ratio = measure_inner_black_ratio(&img, INK_REGION_MARGIN_RATIO);
+        assert!(ratio >= 0.02, "ratio={ratio}");
+    }
+
     #[test]
     fn paper_luma_is_mode_of_bright_pixels() {
         let mut img = paper_image(235);
