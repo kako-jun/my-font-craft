@@ -1067,3 +1067,8 @@ h4 {
   vertical-align: middle;
   margin-right: 1rem;
 }
+
+/* 「置き換わります。」は語の途中で分断しない（幅420px前後で「置き換わ／ります」となるのを防ぐ） */
+.unused-note__nowrap {
+  white-space: nowrap;
+}
