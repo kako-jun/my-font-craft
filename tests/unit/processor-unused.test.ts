@@ -144,14 +144,30 @@ describe('processImages: 「使わない」印の除外一覧 (#142)', () => {
     expect(result.unusedExcluded[0].cellIndex).toBe(1);
   });
 
-  it('候補1つ（左採用・右が使わない）→ 左はフォントへ、右は一覧に載り戻して差し替えられる', async () => {
+  it('候補1つ（左採用・右が使わない）→ 左はフォントへ。採用済みなので除外一覧には載せない', async () => {
     const { result, statuses } = await run([
       page(1, [cell({ cellIndex: 0, adopted: true }), cell({ cellIndex: 1, excluded: true })]),
     ]);
     expect(result.glyphs.map((g) => g.name)).toEqual(['uni3042']);
-    expect(result.unusedExcluded).toHaveLength(1);
-    expect(result.unusedExcluded[0].cellIndex).toBe(1);
+    expect(result.unusedExcluded).toHaveLength(0);
     expect(statuses[0].status).toBe('found');
+  });
+
+  it('候補1つ（右採用・左が使わない）→ 右はフォントへ。除外一覧には載せない', async () => {
+    const { result } = await run([
+      page(1, [cell({ cellIndex: 0, excluded: true }), cell({ cellIndex: 1, adopted: true })]),
+    ]);
+    expect(result.glyphs.map((g) => g.name)).toEqual(['uni3042']);
+    expect(result.unusedExcluded).toHaveLength(0);
+  });
+
+  it('前のページで採用済みの字が、後のページで両方除外されても一覧に載せない', async () => {
+    const { result } = await run([
+      page(1, [cell({ cellIndex: 0, adopted: true })]),
+      page(2, [cell({ cellIndex: 0, excluded: true })]),
+    ]);
+    expect(result.glyphs.map((g) => g.name)).toEqual(['uni3042']);
+    expect(result.unusedExcluded).toHaveLength(0);
   });
 
   it('後のページで同じ字が採用されたら、前のページの除外は消える（後勝ち）', async () => {

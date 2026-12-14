@@ -337,7 +337,10 @@ export async function processImages(
       const excludedCells = cells.filter(
         (c) => c.excluded_by_unused === true && c.paths && c.paths.length > 0,
       );
-      if (excludedCells.length > 0) {
+      // 一覧に載せるのは「採用された候補が1つもない字」（＝実際にフォントから欠ける字）だけ。
+      // 左のマスが採用され右のマスだけ「使わない」の字は採用済みなので載せない
+      // （戻すと採用済みの左のグリフを右に差し替えてしまうため）。別ページで採用済みの字も同様
+      if (excludedCells.length > 0 && adoptedCells.length === 0 && !baseGlyphs.has(unicode)) {
         const ec = excludedCells[excludedCells.length - 1]; // 両方除外なら右（後書き）
         let ecUrl: string | undefined;
         try {
