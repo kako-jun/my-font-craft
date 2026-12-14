@@ -1711,15 +1711,35 @@ fn find_grid_line_x(binary: &GrayImage, expected_x: i32, y: u32, search_range: i
             if x < 0 || x as u32 >= binary.width() {
                 continue;
             }
-            if binary.get_pixel(x as u32, sy)[0] == 0 {
-                if dx.abs() < min_dist {
-                    min_dist = dx.abs();
-                    best_x = Some(x);
-                }
+            if binary.get_pixel(x as u32, sy)[0] == 0
+                && dx.abs() < min_dist
+                && is_vertical_line_pixel(binary, x as u32, sy)
+            {
+                min_dist = dx.abs();
+                best_x = Some(x);
             }
         }
     }
     best_x
+}
+
+/// 縦罫線とみなす最小の縦の連なり（上下それぞれのピクセル数）。
+/// 40px ≒ 3.4mm@300dpi。ごま塩ノイズ・手書きの点や短い線は縦罫線とみなさない
+const GRID_LINE_HALF_RUN_PX: u32 = 40;
+
+/// (x, y) の黒ピクセルが縦罫線の一部か（上下に黒が 9 割以上連なるか）
+///
+/// 以前は黒画素が1つあれば罫線とみなしていたため、ごま塩ノイズ1点で偽の罫線を拾い、
+/// 偽の微小回転（数 px のズレ）を掛けていた。テンプレ v4（#142）は切り出し余白が
+/// 狭い（0.8mm）ため、その数 px のズレが枠の写り込みになって表に出た。
+fn is_vertical_line_pixel(binary: &GrayImage, x: u32, y: u32) -> bool {
+    let y0 = y.saturating_sub(GRID_LINE_HALF_RUN_PX);
+    let y1 = (y + GRID_LINE_HALF_RUN_PX).min(binary.height().saturating_sub(1));
+    let total = (y1 - y0 + 1) as f64;
+    let dark = (y0..=y1)
+        .filter(|&yy| binary.get_pixel(x, yy)[0] == 0)
+        .count() as f64;
+    dark / total >= 0.9
 }
 
 /// 微小角度の回転補正（ページ中心を基準に回転）
@@ -1835,6 +1855,20 @@ mod image_ops_tests {
             assert_eq!(*out.get_pixel(cx + d, cy), gray, "枠の内側の横線は消えない");
             assert_eq!(*out.get_pixel(cx, cy + d), gray, "枠の内側の縦線は消えない");
         }
+    }
+
+    #[test]
+    fn find_grid_line_x_ignores_isolated_noise_and_finds_real_vertical_line() {
+        // ごま塩ノイズ1点は縦罫線とみなさない（偽の微小回転を作らない）
+        let mut img = GrayImage::from_pixel(400, 400, image::Luma([255u8]));
+        img.put_pixel(210, 200, image::Luma([0u8]));
+        assert_eq!(find_grid_line_x(&img, 200, 200, 30), None);
+
+        // 縦に十分連なる黒（本物の罫線）は検出する
+        for y in 100..300 {
+            img.put_pixel(195, y, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&img, 200, 200, 30), Some(195));
     }
 
     #[test]
