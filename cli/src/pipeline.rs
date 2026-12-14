@@ -1539,21 +1539,7 @@ fn sample_region_brightness(img: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> 
 /// 輝度 100 以上の最頻値を「紙色」とみなして線形ストレッチする
 /// （100 未満は手書きインク、100 以上は紙＋シアン残骸＋ノイズ）
 fn normalize_paper_white(img: &RgbaImage) -> RgbaImage {
-    const PAPER_LUMINANCE_FLOOR: usize = 100;
-
-    let mut hist = [0u64; 256];
-    for p in img.pixels() {
-        let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
-        hist[lum.min(255) as usize] += 1;
-    }
-    let mut mode_lum = 230u32;
-    let mut mode_count = 0u64;
-    for (i, &c) in hist.iter().enumerate().skip(PAPER_LUMINANCE_FLOOR) {
-        if c > mode_count {
-            mode_count = c;
-            mode_lum = i as u32;
-        }
-    }
+    let mode_lum = cell::paper_luminance_mode(img).unwrap_or(230);
     if mode_lum < 180 {
         log!("  ⚠ 紙色モードが低すぎ ({mode_lum}) — 正規化をスキップ");
         return img.clone();
@@ -1932,7 +1918,7 @@ mod image_ops_tests {
 
     #[test]
     fn process_result_json_has_no_legacy_fields() {
-        // WASM へ渡す JSON に、旧テンプレ（シアン・チェック欄）のフィールドが残っていない（#142）。
+        // WASM へ渡す JSON のキーは、下の集合だけ（シアン・チェック欄のフィールドを持たない）。
         // 全キーの集合で固定するので、新しいフィールドを足すときはここも意図して更新する
         let cell = ProcessedCell {
             row: 0,
