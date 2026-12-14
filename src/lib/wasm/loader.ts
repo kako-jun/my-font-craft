@@ -6,6 +6,14 @@
  */
 
 import { createSignal } from 'solid-js';
+import {
+  UNITS_PER_EM,
+  GLYPH_BOX_SIZE,
+  FRAME_LINE_WIDTH,
+  CELL_CROP_MARGIN,
+  CELL_CROP_SIZE,
+  EMBOX_BOTTOM_Y,
+} from '../template/layout';
 
 // wasm-pack が生成するモジュールの型定義
 // 実際のファイルは cli/ で wasm-pack build 後に src/wasm/ に生成される
@@ -75,11 +83,17 @@ export interface WasmProcessedCell {
   char_index: number | null;
   is_empty: boolean;
   adopted: boolean;
+  /**
+   * 「使わない」印で除外された（字はあるが「使わない」欄に書き込みがある）。
+   * 黙って欠字にせず、レビュー画面で一覧して戻せるようにする。
+   * 除外セルにも paths が入る
+   */
+  excluded_by_unused: boolean;
   cell_index: number;
   image_data: number[]; // RGBA raw bytes（二値化済み: 白背景+黒ストローク）
   width: number;
   height: number;
-  /** 採用セルに対して Rust 側で生成されたベジェパス（輪郭単位の配列） */
+  /** 採用セルと「使わない」印で除外されたセルに対して Rust 側で生成されたベジェパス（輪郭単位の配列） */
   paths: WasmPathCommand[][];
   /**
    * セル品質ゲートの結果（#110）。
@@ -104,13 +118,6 @@ export interface WasmProcessResult {
   corrected_image: number[]; // RGBA raw bytes
   corrected_width: number;
   corrected_height: number;
-  /**
-   * シアンサンプルを検出できたか（#111 QA）。false はモノクロ印刷の可能性 =
-   * 色ベースのシアン除去（ガイド線・内枠の主防御）が無効化されているため
-   * UI 警告に昇格する。optional なのは stale wasm（旧ビルド）でフィールドが
-   * 欠落しても落ちないようにするため — undefined は警告しない
-   */
-  cyan_sample_detected?: boolean;
 }
 
 let wasmModule: MfcWasm | null = null;
@@ -181,20 +188,31 @@ export function cellToDataUrl(cell: WasmProcessedCell): string {
   return canvas.toDataURL('image/png');
 }
 
+/** セル crop 全域が写る em 範囲（Rust vectorizer::crop_em_bounds() と同じ式・同じ値） */
+export function cropEmBounds(): { xMin: number; yMin: number; xMax: number; yMax: number } {
+  const em = UNITS_PER_EM / GLYPH_BOX_SIZE;
+  const innerLeft = FRAME_LINE_WIDTH / 2 - CELL_CROP_MARGIN;
+  const innerBottom = innerLeft + GLYPH_BOX_SIZE;
+  return {
+    xMin: -innerLeft * em,
+    xMax: (CELL_CROP_SIZE - innerLeft) * em,
+    yMin: EMBOX_BOTTOM_Y + (innerBottom - CELL_CROP_SIZE) * em,
+    yMax: EMBOX_BOTTOM_Y + innerBottom * em,
+  };
+}
+
 /**
  * ベジェパスを SVG Data URL に変換する（TTF に近い見た目のプレビュー用）
- * 座標系: Rust 側のセル→em 固定変換（#111、vectorizer.rs）はセル crop 全域を
- *   x ∈ [-100, 1100], y ∈ [-220, 980]（font 座標、y 上向き）に写す
- *   （Rust 側 crop_em_bounds() と同じ値。内枠10mm = em-square、内枠下端 = y=-120）。
+ * 座標系: Rust 側のセル→em 固定変換（#111 / #142、vectorizer.rs）はセル crop 全域を
+ *   x ∈ [41.1, 958.9], y ∈ [-78.9, 838.9]（font 座標、y 上向き）に写す
+ *   （Rust 側 crop_em_bounds() と同じ値。黒枠の内側 14.6mm = em-square、
+ *   枠の内側下端 = y=-120、crop は枠の内側より 0.6mm 内側）。
  * SVG は y 下向きなので反転する。viewBox を crop 全域に揃えることで、
  * 書いた位置・大きさ（descender の y<0 も含む）がプレビューにそのまま出る
  */
 export function pathsToSvgDataUrl(paths: WasmPathCommand[][]): string {
-  // Rust vectorizer::crop_em_bounds() と一致させること
-  const CROP_X_MIN = -100;
-  const CROP_Y_MIN = -220;
-  const CROP_X_MAX = 1100;
-  const CROP_Y_MAX = 980;
+  // Rust vectorizer::crop_em_bounds() と一致させること（layout.ts の定数から同じ式で算出）
+  const { xMin: CROP_X_MIN, yMin: CROP_Y_MIN, xMax: CROP_X_MAX, yMax: CROP_Y_MAX } = cropEmBounds();
   const flipY = (y: number) => CROP_Y_MAX - y;
   const d: string[] = [];
   for (const sub of paths) {

@@ -26,21 +26,38 @@ export const ROW_HEIGHT = 20;
 
 // マス
 export const CELL_SIZE = 15;
-export const INNER_SIZE = 10;
-export const CHECK_HEIGHT = 3;
+/** 「使わない」欄の高さ（マスの外枠の直下に隣接する黒枠） */
+export const UNUSED_HEIGHT = 3;
 export const CELL_GAP = 2;
 export const SAMPLE_WIDTH = 10;
 
-// ガイド線（#111）
-// セル→em 固定変換では内枠(10mm) = em-square で、内枠下端が em Y=-120
-// （ideographic embox 慣例）に写る。ベースライン（em Y=0）は内枠下端の 1.2mm 上
-// = -(-120) / (1000units / 10mm)。この高さに薄いシアンの水平ガイド線を引き、
-// 内枠中央に縦のセンターガイドを引く（Rust 側の正本: cli/src/layout.rs
-// GUIDE_BASELINE_OFFSET_MM / EMBOX_BOTTOM_Y、関係式は vectorizer.rs のテストで固定）
-export const GUIDE_BASELINE_OFFSET = 1.2;
+// テンプレ v4（#142）: 完全モノクロ・黒枠のみ。黒枠の内側にはガイドを置かない。
+/** 黒枠の線幅（mm）。公称の枠位置を中心に引く。太くして切り出しの吸着を安定させる */
+export const FRAME_LINE_WIDTH = 0.4;
+/** 黒枠の内側の一辺（mm）= グリフとみなす領域。線の内縁同士の距離 */
+export const GLYPH_BOX_SIZE = CELL_SIZE - FRAME_LINE_WIDTH;
+
+// セル→em 固定変換（正本: cli/src/layout.rs）。黒枠の内側（GLYPH_BOX_SIZE）= em-square
+// （1000 units）で、枠の内側下端が em Y=-120（ideographic embox 慣例）に写る。
+export const UNITS_PER_EM = 1000;
+export const EMBOX_BOTTOM_Y = -120;
+
+// セル切り出し（正本: cli/src/layout.rs）。公称のマス位置からこの幅だけ内側を crop する。
+// 結果の em 範囲（プレビューの viewBox）を TS 側で再計算するために持つ
+export const CELL_CROP_MARGIN = 0.8;
+export const CELL_CROP_SIZE = CELL_SIZE - CELL_CROP_MARGIN * 2;
+
+// 英数字用の目盛り（黒枠の外側）。ベースライン（em Y=0）は枠の内側下端から
+// 120 / (1000 / GLYPH_BOX_SIZE) = 1.752mm 上。枠の左外に短い横線で示す。
+// センター（em X=500）は枠の中央、枠の上外に短い縦線で示す。
+export const BASELINE_TICK_OFFSET = (-EMBOX_BOTTOM_Y * GLYPH_BOX_SIZE) / UNITS_PER_EM;
+/** 目盛りの長さ（mm）。マス間の隙間（CELL_GAP=2mm、枠線を除いて1.6mm）に収まる長さ */
+export const TICK_LENGTH = 1.0;
+/** 目盛りの線幅（mm） */
+export const TICK_LINE_WIDTH = 0.25;
 
 // QRコード（本文領域下、左下付近）
-// 本文最終行チェック欄下端: y=266、bottomマーカー: y=287〜295
+// 本文最終行の「使わない」欄下端: y=266、bottomマーカー: y=287〜295
 // QR下端(267+15=282)はbottomマーカー(y=287)より上で干渉なし
 export const QR_X = 20;
 export const QR_Y = 267;
@@ -57,11 +74,6 @@ export const GRAY_BAR_BOTTOM_Y = 272; // 本文領域下端付近（bottomマー
 
 // 右バー: ページ右端の余白内
 export const GRAY_BAR_RIGHT_X = 203; // 203 + 5 = 208, ページ幅210内
-
-// シアンサンプル
-export const CYAN_SAMPLE_X = 175;
-export const CYAN_SAMPLE_Y = 10;
-export const CYAN_SAMPLE_SIZE = 5;
 
 // 四隅マーカー（#33 新マーカー位置: ページ端に近い配置で外挿誤差を最小化）
 export const MARKER_SIZE = 8;
@@ -97,12 +109,6 @@ export function gridToCharIndex(row: number, col: number): number | null {
   const skipLinear = SKIPPED_ROW * COLS + SKIPPED_COL;
   return linear < skipLinear ? linear : linear - 1;
 }
-
-// 色
-export const COLOR_BLACK = { r: 0, g: 0, b: 0 };
-// #87: cyan を薄めに変更 (0.8→0.9)。次回印刷時から反映
-export const COLOR_CYAN = { r: 0.9, g: 1, b: 1 };
-export const COLOR_WHITE = { r: 1, g: 1, b: 1 };
 
 // 1文字セルの配置座標を計算
 export function getCellPosition(row: number, col: number, cellIndex: number) {

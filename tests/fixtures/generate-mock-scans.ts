@@ -2,8 +2,8 @@
  * 模擬スキャン画像の生成スクリプト
  *
  * テンプレートPDFと同一レイアウトの画像をnode-canvasで生成し、
- * 各マスの内枠にフォントで文字を描画する。
- * QRコード・四隅マーカー・シアン要素も含める。
+ * 各マスの黒枠の内側にフォントで文字を描画する。
+ * QRコード・四隅マーカー・「使わない」欄も含める（テンプレ v4: モノクロ・黒枠のみ）。
  *
  * 出力:
  * - tests/fixtures/mock-scans/ に正面 PNG（page-NN.png）
@@ -44,11 +44,14 @@ import {
   COL_WIDTH,
   ROW_HEIGHT,
   CELL_SIZE,
-  INNER_SIZE,
-  CHECK_HEIGHT,
+  UNUSED_HEIGHT,
+  FRAME_LINE_WIDTH,
+  GLYPH_BOX_SIZE,
+  BASELINE_TICK_OFFSET,
+  TICK_LENGTH,
+  TICK_LINE_WIDTH,
   CELL_GAP,
   SAMPLE_WIDTH,
-  GUIDE_BASELINE_OFFSET,
   MARKER_SIZE,
   MARKERS,
   QR_X,
@@ -60,9 +63,6 @@ import {
   GRAY_BAR_RIGHT_X,
   GRAY_BAR_TOP_Y,
   GRAY_BAR_BOTTOM_Y,
-  CYAN_SAMPLE_X,
-  CYAN_SAMPLE_Y,
-  CYAN_SAMPLE_SIZE,
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
@@ -144,20 +144,20 @@ export const RESIDUE_INJECT_CHARS_PER_PAGE = 5;
 /**
  * セルに枠残渣風のノイズを描き込む（#110 品質ゲートの検証用）。
  *
- * Rust 側のセル切り出しは cell 左上から 1.5mm マージンで crop するので、
- * crop 境界（1.5mm）を跨ぐ位置に細い黒線を描くと「セル境界に接触する残渣」になる。
+ * Rust 側のセル切り出しは cell 左上から 0.8mm マージンで crop するので、
+ * crop 境界（0.8mm）を跨ぐ位置に細い黒線を描くと「セル境界に接触する残渣」になる。
  * - 横線: crop 上端に接触する罫線残渣風（幅8mm、厚み5px）
- * - 縦線: crop 左端に接触するシアン枠残渣風（長さ7mm、厚み5px）
+ * - 縦線: crop 左端に接触する枠残渣風（長さ7mm、厚み5px）
  * - スペック: 内側の 3x3px 黒点（面積フィルタで除去される想定）
- * 黒(#000)で描くのは、シアン除去・罫線残骸除去（輝度150未満は保護）を
+ * 黒(#000)で描くのは、罫線残骸除去（輝度150未満は保護）を
  * 意図的にすり抜けさせて「二値化まで生き残る残渣」を再現するため。
  */
 function drawCellResidue(ctx: CanvasRenderingContext2D, posX: number, posY: number) {
   ctx.fillStyle = '#000000';
   // 横線: y = 1.35mm（crop 上端 1.5mm を跨ぐ）、x = 3mm から 8mm 分
-  ctx.fillRect(px(posX + 3), px(posY + 1.35), px(8), 5);
-  // 縦線: x = 1.35mm（crop 左端 1.5mm を跨ぐ）、y = 4mm から 7mm 分
-  ctx.fillRect(px(posX + 1.35), px(posY + 4), 5, px(7));
+  ctx.fillRect(px(posX + 3), px(posY + 0.65), px(8), 5);
+  // 縦線: x = 0.65mm（crop 左端 0.8mm を跨ぐ）、y = 4mm から 7mm 分
+  ctx.fillRect(px(posX + 0.65), px(posY + 4), 5, px(7));
   // 微小スペック: crop 内側（境界非接触）の 3x3px
   ctx.fillRect(px(posX + 3.0), px(posY + 3.0), 3, 3);
 }
@@ -235,6 +235,33 @@ function drawGlyphWithJitter(
   ctx.textBaseline = 'alphabetic';
 }
 
+/**
+ * 「使わない」欄に書き込みを入れるマスの指定（#142）。値は 1 ページ内の文字インデックス。
+ * left = 1つ目のマス（字を書くマス）の欄、right = 2つ目のマス（空欄のマス）の欄に印を付ける。
+ */
+export interface UnusedMarks {
+  left?: Set<number>;
+  right?: Set<number>;
+}
+
+/** 「使わない」欄に太さ 0.5mm の斜線 2 本（×印）を書く */
+function drawUnusedMark(ctx: CanvasRenderingContext2D, posX: number, posY: number) {
+  const x0 = posX + 3;
+  const x1 = posX + CELL_SIZE - 3;
+  const y0 = posY + CELL_SIZE + 0.8;
+  const y1 = posY + CELL_SIZE + UNUSED_HEIGHT - 0.8;
+  ctx.save();
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = Math.max(2, px(0.5));
+  ctx.beginPath();
+  ctx.moveTo(px(x0), px(y0));
+  ctx.lineTo(px(x1), px(y1));
+  ctx.moveTo(px(x1), px(y0));
+  ctx.lineTo(px(x0), px(y1));
+  ctx.stroke();
+  ctx.restore();
+}
+
 async function generatePage(
   pageIdx: number,
   chars: string[],
@@ -243,6 +270,7 @@ async function generatePage(
   emptyReviewCharIndices?: Set<number>,
   glyphJitterSeed?: number,
   skipCornerMarkers?: boolean,
+  unusedMarks?: UnusedMarks,
 ): Promise<Buffer> {
   const canvas = createCanvas(canvasW, canvasH);
   const ctx = canvas.getContext('2d');
@@ -301,10 +329,6 @@ async function generatePage(
     ctx.fillRect(px(GRAY_BAR_RIGHT_X), px(y), px(GRAY_BAR_STEP_SIZE), px(stepHeight));
   }
 
-  // シアンサンプル
-  ctx.fillStyle = '#CCFFFF';
-  ctx.fillRect(px(CYAN_SAMPLE_X), px(CYAN_SAMPLE_Y), px(CYAN_SAMPLE_SIZE), px(CYAN_SAMPLE_SIZE));
-
   // --- 四隅マーカー ---
   // #115: skipCornerMarkers=true では四隅マーカーを描かない（白塗り欠落を再現）。
   // タイトル・マス・文字・QR は通常どおり描くので、探索領域には別ブロブが残る。
@@ -332,49 +356,33 @@ async function generatePage(
       for (let cellIdx = 0; cellIdx < 2; cellIdx++) {
         const pos = getCellPosition(row, col, cellIdx);
 
-        // 外枠（黒）
+        // 黒枠（文字を書く枠。内側にガイドは置かない）。線は公称位置を中心に引く
         ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = px(FRAME_LINE_WIDTH);
         ctx.strokeRect(px(pos.x), px(pos.y), px(CELL_SIZE), px(CELL_SIZE));
 
-        // 内枠（シアン）
-        const innerOffset = (CELL_SIZE - INNER_SIZE) / 2;
-        ctx.strokeStyle = '#CCFFFF';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(
-          px(pos.x + innerOffset),
-          px(pos.y + innerOffset),
-          px(INNER_SIZE),
-          px(INNER_SIZE),
-        );
+        // 「使わない」欄（黒枠のみ・中身は空。枠の直下に隣接）
+        ctx.strokeRect(px(pos.x), px(pos.y + CELL_SIZE), px(CELL_SIZE), px(UNUSED_HEIGHT));
 
-        // ベースライン/センターガイド（#111、シアン=スキャン時に除去される）
-        // テンプレートPDF（generator.ts）と同じ位置に描き、除去経路を e2e で検証する
-        const baselineY = px(pos.y + innerOffset + INNER_SIZE - GUIDE_BASELINE_OFFSET);
-        ctx.strokeStyle = '#CCFFFF';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(px(pos.x + innerOffset), baselineY);
-        ctx.lineTo(px(pos.x + innerOffset + INNER_SIZE), baselineY);
-        ctx.stroke();
-        const centerGuideX = px(pos.x + CELL_SIZE / 2);
-        ctx.beginPath();
-        ctx.moveTo(centerGuideX, px(pos.y + innerOffset));
-        ctx.lineTo(centerGuideX, px(pos.y + innerOffset + INNER_SIZE));
-        ctx.stroke();
+        // 「使わない」欄への書き込み（指定されたマスだけ）
+        const marks = cellIdx === 0 ? unusedMarks?.left : unusedMarks?.right;
+        if (marks?.has(charIdx)) {
+          drawUnusedMark(ctx, pos.x, pos.y);
+        }
 
-        // チェック欄区切り（シアン）
+        // 英数字用の目盛り（黒枠の外側。テンプレートPDF generator.ts と同じ位置）
+        const frameHalf = FRAME_LINE_WIDTH / 2;
+        ctx.lineWidth = Math.max(1, px(TICK_LINE_WIDTH));
+        const baselineY = px(pos.y + CELL_SIZE - frameHalf - BASELINE_TICK_OFFSET);
         ctx.beginPath();
-        ctx.moveTo(px(pos.x), px(pos.y + CELL_SIZE));
-        ctx.lineTo(px(pos.x + CELL_SIZE), px(pos.y + CELL_SIZE));
-        ctx.strokeStyle = '#CCFFFF';
-        ctx.lineWidth = 1;
+        ctx.moveTo(px(pos.x - frameHalf - TICK_LENGTH), baselineY);
+        ctx.lineTo(px(pos.x - frameHalf), baselineY);
         ctx.stroke();
-
-        // チェック欄外枠
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(px(pos.x), px(pos.y + CELL_SIZE), px(CELL_SIZE), px(CHECK_HEIGHT));
+        const centerTickX = px(pos.x + CELL_SIZE / 2);
+        ctx.beginPath();
+        ctx.moveTo(centerTickX, px(pos.y - frameHalf - TICK_LENGTH));
+        ctx.lineTo(centerTickX, px(pos.y - frameHalf));
+        ctx.stroke();
 
         // --- 文字を描画（1つ目のマスにのみ書く。2つ目は空欄） ---
         if (cellIdx === 0) {
@@ -388,13 +396,16 @@ async function generatePage(
             drawCellEmptyReviewStroke(ctx, pos.x, pos.y);
           } else {
             // 句読点はフォントグリフのインクが極端に小さく、0.75em 描画だと
-            // 空マス判定（内側60%で黒2%未満）と 2.1% vs 2.0% の際どい勝負になる。
-            // 手書きの句読点はフォントより相対的に大きく書かれるのが実態なので、
-            // 1.0em で描いて閾値境界から離す（#111 metrics ページで使用）
-            const scale = '、。'.includes(char) ? 1.0 : 0.75;
-            const fontSize = px(INNER_SIZE * scale);
-            const cx = px(pos.x + innerOffset) + px(INNER_SIZE) / 2;
-            const cy = px(pos.y + innerOffset) + px(INNER_SIZE) / 2;
+            // 空マス判定（黒2%未満）と際どい勝負になる。手書きの句読点はフォントより
+            // 相対的に大きく書かれるのが実態なので、1.0em で描いて閾値境界から離す
+            // （#111 metrics ページで使用）。v4（#142）は黒枠の内側全体が字の領域で、
+            // フォントの「、」は枠の下端いっぱいに乗るため、手書きで枠の下端に張り付かないよう
+            // 0.07em だけ上へ寄せる（ベースラインの少し下〜上に収まる位置）
+            const isPunct = '、。'.includes(char);
+            const scale = isPunct ? 1.0 : 0.75;
+            const fontSize = px(GLYPH_BOX_SIZE * scale);
+            const cx = px(pos.x + CELL_SIZE / 2);
+            const cy = px(pos.y + CELL_SIZE / 2) - (isPunct ? fontSize * 0.07 : 0);
             if (glyphJitterSeed !== undefined) {
               // 手書き風揺らぎ（#113 軸1）。セルごとに決定的な seed で振る
               const cellRand = mulberry32(glyphJitterSeed * 100003 + charIdx * 131 + pageIdx * 17);
@@ -410,17 +421,6 @@ async function generatePage(
               ctx.textBaseline = 'alphabetic';
             }
           }
-
-          // チェック欄に✓を描画（黒で。シアン除去後も残る）
-          const checkCx = px(pos.x + 3);
-          const checkCy = px(pos.y + CELL_SIZE + CHECK_HEIGHT / 2);
-          ctx.strokeStyle = '#000000';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(checkCx, checkCy);
-          ctx.lineTo(checkCx + px(2), checkCy + px(1.2));
-          ctx.lineTo(checkCx + px(5), checkCy - px(1));
-          ctx.stroke();
 
           // 残渣注入バリアント（#110）: 指定文字の記入マスに枠残渣風ノイズを描く
           if (residueCharIndices?.has(charIdx)) {
@@ -805,6 +805,55 @@ export async function generateMarkerMissingScans(outputDir: string): Promise<str
   return files;
 }
 
+/**
+ * 「使わない」印バリアント（#142）。
+ * - 'some': 各ページ先頭 UNUSED_EXCLUDED_CHARS_PER_PAGE 文字の字ありマス（左）の欄に印を付ける
+ *   （= 除外される字）。さらに各ページの次の1文字は「字なしの右マス」の欄にだけ印を付ける
+ *   （= 候補なしの印は無視され、左の字が普通に採用される）。
+ * - 'all': 全文字の字ありマス（左）の欄に印を付ける（= 採用0字）。
+ */
+export const UNUSED_EXCLUDED_CHARS_PER_PAGE = 3;
+
+export async function generateUnusedMarkScans(
+  outputDir: string,
+  mode: 'some' | 'all',
+): Promise<string[]> {
+  prepareOutputDir(outputDir);
+
+  const totalPages = Math.ceil(HIRAGANA.length / CHARS_PER_PAGE);
+  const files: string[] = [];
+
+  for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+    const start = pageIdx * CHARS_PER_PAGE;
+    const pageChars = HIRAGANA.slice(start, start + CHARS_PER_PAGE);
+    const marks: UnusedMarks =
+      mode === 'all'
+        ? { left: new Set(pageChars.map((_, i) => i)) }
+        : {
+            left: new Set(Array.from({ length: UNUSED_EXCLUDED_CHARS_PER_PAGE }, (_, i) => i)),
+            right: new Set([UNUSED_EXCLUDED_CHARS_PER_PAGE]),
+          };
+
+    const buffer = await generatePage(
+      pageIdx,
+      pageChars,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      marks,
+    );
+    const filename = `page-${String(pageIdx + 1).padStart(2, '0')}-unused-${mode}.png`;
+    const filepath = path.join(outputDir, filename);
+    fs.writeFileSync(filepath, buffer);
+    files.push(filepath);
+    console.log(`Generated: ${filename} (unused marks: ${mode})`);
+  }
+
+  return files;
+}
+
 // CLI から直接実行された場合
 if (
   process.argv[1]?.endsWith('generate-mock-scans.ts') ||
@@ -821,6 +870,8 @@ if (
   const lightingDir = path.join(fixturesDir, 'mock-scans-lighting');
   const captureDir = path.join(fixturesDir, 'mock-scans-capture');
   const markerMissingDir = path.join(fixturesDir, 'mock-scans-marker-missing');
+  const unusedSomeDir = path.join(fixturesDir, 'mock-scans-unused-some');
+  const unusedAllDir = path.join(fixturesDir, 'mock-scans-unused-all');
   generateMockScans(outDir)
     .then((files) => generateDistortedScans(files, distortedDir).then((d) => [...files, ...d]))
     .then((files) => generateResidueScans(residueDir).then((r) => [...files, ...r]))
@@ -831,6 +882,8 @@ if (
     .then((files) => generateLightingScans(lightingDir).then((l) => [...files, ...l]))
     .then((files) => generateCaptureScans(captureDir).then((c) => [...files, ...c]))
     .then((files) => generateMarkerMissingScans(markerMissingDir).then((m) => [...files, ...m]))
+    .then((files) => generateUnusedMarkScans(unusedSomeDir, 'some').then((u) => [...files, ...u]))
+    .then((files) => generateUnusedMarkScans(unusedAllDir, 'all').then((u) => [...files, ...u]))
     .then((files) => {
       console.log(`\nDone! Generated ${files.length} mock scan images.`);
     })

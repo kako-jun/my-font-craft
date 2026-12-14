@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as L from '../../src/lib/template/layout';
 import {
   COLS,
   ROWS,
@@ -7,23 +10,36 @@ import {
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
-  INNER_SIZE,
-  GUIDE_BASELINE_OFFSET,
+  CELL_SIZE,
+  FRAME_LINE_WIDTH,
+  GLYPH_BOX_SIZE,
+  UNITS_PER_EM,
+  EMBOX_BOTTOM_Y,
+  BASELINE_TICK_OFFSET,
+  TICK_LENGTH,
+  CELL_GAP,
   isSkippedCell,
   gridToCharIndex,
 } from '../../src/lib/template/layout';
 import { CHARS_PER_PAGE } from '../../src/data/characters';
 
-describe('layout: guide line constants (#111)', () => {
-  it('GUIDE_BASELINE_OFFSET は em マップの関係式 120 / (1000 / INNER_SIZE) と一致する', () => {
-    // セル→em 固定変換: 内枠(INNER_SIZE mm) = em-square(1000 units)、
-    // 内枠下端 = em Y -120（EMBOX_BOTTOM_Y、Rust 正本: cli/src/layout.rs）。
-    // ベースライン（em Y=0）は内枠下端の 120 units 上 = 120 / (1000/INNER_SIZE) mm。
-    // Rust 側の同関係式は vectorizer.rs の baseline_guide_maps_to_em_zero で固定
-    const UNITS_PER_EM = 1000;
-    const EMBOX_BOTTOM_Y = -120;
-    expect(GUIDE_BASELINE_OFFSET).toBe(-EMBOX_BOTTOM_Y / (UNITS_PER_EM / INNER_SIZE));
-    expect(GUIDE_BASELINE_OFFSET).toBe(1.2);
+describe('layout: template v4 constants (#142)', () => {
+  it('黒枠の内側 GLYPH_BOX_SIZE は 枠の外形 CELL_SIZE から線幅を引いた値', () => {
+    expect(GLYPH_BOX_SIZE).toBeCloseTo(CELL_SIZE - FRAME_LINE_WIDTH, 12);
+    expect(GLYPH_BOX_SIZE).toBeCloseTo(14.6, 12);
+  });
+
+  it('BASELINE_TICK_OFFSET は em マップの関係式 120 / (1000 / GLYPH_BOX_SIZE) と一致する', () => {
+    // セル→em 固定変換: 黒枠の内側(GLYPH_BOX_SIZE mm) = em-square(1000 units)、
+    // 枠の内側下端 = em Y -120（EMBOX_BOTTOM_Y、Rust 正本: cli/src/layout.rs）。
+    // ベースライン（em Y=0）は枠の内側下端の 120 units 上 = 120 / (1000/GLYPH_BOX_SIZE) mm。
+    // Rust 側の同関係式は vectorizer.rs の baseline_tick_maps_to_em_zero で固定
+    expect(BASELINE_TICK_OFFSET).toBeCloseTo(-EMBOX_BOTTOM_Y / (UNITS_PER_EM / GLYPH_BOX_SIZE), 12);
+    expect(BASELINE_TICK_OFFSET).toBeCloseTo(1.752, 9);
+  });
+
+  it('目盛りはマス間の隙間（枠線を除く）に収まる', () => {
+    expect(TICK_LENGTH).toBeLessThan(CELL_GAP - FRAME_LINE_WIDTH);
   });
 });
 
@@ -100,5 +116,51 @@ describe('layout: skipped cell', () => {
     expect(gridToCharIndex(6, 3)).toBe(26);
     // Last cell (11, 3) is linear 47, after skip = 46
     expect(gridToCharIndex(11, 3)).toBe(46);
+  });
+});
+
+describe('layout: TS と Rust の定数が一致する (#142)', () => {
+  // 二重管理されている定数（テンプレ描画 = TS、切り出し・em 変換 = Rust）の drift 検知。
+  // Rust 側の `pub const NAME: f64 = 数値;`（数値リテラル）を読み、TS 側の値と比べる。
+  const rust = fs.readFileSync(path.join(__dirname, '../../cli/src/layout.rs'), 'utf8');
+  const rustConst = (name: string): number => {
+    const m = rust.match(new RegExp(`pub const ${name}: (?:f64|usize) = (-?[0-9.]+);`));
+    expect(m, `cli/src/layout.rs に ${name} が数値リテラルで無い`).not.toBeNull();
+    return Number(m![1]);
+  };
+  const same: Record<string, number> = {
+    CELL_SIZE: L.CELL_SIZE,
+    UNUSED_HEIGHT: L.UNUSED_HEIGHT,
+    CELL_GAP: L.CELL_GAP,
+    SAMPLE_WIDTH: L.SAMPLE_WIDTH,
+    COL_WIDTH: L.COL_WIDTH,
+    ROW_HEIGHT: L.ROW_HEIGHT,
+    BODY_START_X: L.BODY_START_X,
+    BODY_START_Y: L.BODY_START_Y,
+    FRAME_LINE_WIDTH: L.FRAME_LINE_WIDTH,
+    CELL_CROP_MARGIN: L.CELL_CROP_MARGIN,
+    EMBOX_BOTTOM_Y: L.EMBOX_BOTTOM_Y,
+    UNITS_PER_EM: L.UNITS_PER_EM,
+    TICK_LENGTH: L.TICK_LENGTH,
+    TICK_LINE_WIDTH: L.TICK_LINE_WIDTH,
+    COLS: L.COLS,
+    ROWS: L.ROWS,
+    SKIPPED_ROW: L.SKIPPED_ROW,
+    SKIPPED_COL: L.SKIPPED_COL,
+  };
+  for (const [name, tsValue] of Object.entries(same)) {
+    it(`${name} は Rust と同じ値`, () => {
+      expect(tsValue).toBe(rustConst(name));
+    });
+  }
+
+  it('ベースライン目盛りの高さ（TS BASELINE_TICK_OFFSET と Rust BASELINE_TICK_OFFSET_MM）は式が同じ', () => {
+    const rustOffset =
+      (-rustConst('EMBOX_BOTTOM_Y') * (rustConst('CELL_SIZE') - rustConst('FRAME_LINE_WIDTH'))) /
+      rustConst('UNITS_PER_EM');
+    expect(L.BASELINE_TICK_OFFSET).toBeCloseTo(rustOffset, 12);
+    expect(rust).toMatch(
+      /BASELINE_TICK_OFFSET_MM: f64 = -EMBOX_BOTTOM_Y \* GLYPH_BOX_SIZE \/ UNITS_PER_EM;/,
+    );
   });
 });

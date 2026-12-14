@@ -6,9 +6,17 @@ import {
   type ProcessResult,
   type ProcessMessage,
   type GlyphStatus,
+  type UnusedExcludedGlyph,
 } from '../lib/scanner/processor';
 import { buildFont, importFont } from '../lib/font/builder';
-import { mergeScanIntoExisting, mergeImportIntoExisting } from '../lib/merge';
+import {
+  mergeScanIntoExisting,
+  mergeImportIntoExisting,
+  restoreUnusedExcluded,
+  mergeUnusedExcluded,
+  computeMissingChars,
+} from '../lib/merge';
+import type { VectorGlyph } from '../lib/font/builder';
 import { generateRetryTemplatePDF } from '../lib/template/generator';
 
 interface Props {
@@ -27,17 +35,50 @@ export default function Upload(props: Props) {
   const [correctedPages, setCorrectedPages] = createSignal<
     { pageIndex: number; dataUrl: string }[]
   >([]);
-  const [scanResult, setScanResult] = createSignal<ProcessResult | null>(null);
+  const [scanResult, setScanResult] = createSignal<{ glyphs: VectorGlyph[] } | null>(null);
+  // 「使わない」印で除外した字（黙って欠字にしない。一覧して戻せる）
+  const [unusedExcluded, setUnusedExcluded] = createSignal<UnusedExcludedGlyph[]>([]);
   // 仕分け（#114）: 書き直し = リトライ対象（フォントから除外）/ 採用 = 灯り
   const [excludedChars, setExcludedChars] = createSignal<Set<string>>(new Set());
   const [adoptedChars, setAdoptedChars] = createSignal<Set<string>>(new Set());
 
   // 未検出文字のリスト（imported は取得済み扱い、書き直しは未検出扱い = リトライ対象）
+  // 「使わない」で除外した字は、使わないと決めた字なので含めない
   const missingChars = createMemo(() =>
-    glyphStatuses()
-      .filter((g) => g.status === 'empty' || excludedChars().has(g.char))
-      .map((g) => g.char),
+    computeMissingChars(glyphStatuses(), excludedChars(), unusedExcluded()),
   );
+
+  /** その字を戻すと、フォントにすでにある字を置き換えるか */
+  function replacesExistingGlyph(item: UnusedExcludedGlyph): boolean {
+    return glyphStatuses().some((g) => g.unicode === item.unicode && g.status !== 'empty');
+  }
+
+  /** 「使わない」印で除外した字を戻す: その字のグリフとしてフォントに入れる */
+  function restoreUnused(item: UnusedExcludedGlyph) {
+    const prevResult = scanResult();
+    const replacesExisting = replacesExistingGlyph(item);
+    const restored = restoreUnusedExcluded(
+      glyphStatuses(),
+      prevResult ? prevResult.glyphs : [],
+      item,
+    );
+    setGlyphStatuses(restored.statuses);
+    setScanResult({ glyphs: restored.glyphs });
+    setUnusedExcluded((prev) => prev.filter((p) => p.unicode !== item.unicode));
+    // 戻した字は書き直し（リトライ対象）の指定を外す
+    setExcludedChars((prev) => {
+      if (!prev.has(item.char)) return prev;
+      const next = new Set(prev);
+      next.delete(item.char);
+      return next;
+    });
+    addMessage({
+      type: 'info',
+      text: replacesExisting
+        ? `「${item.char}」を戻しました。フォントにあった字は、この字に置き換わります。`
+        : `「${item.char}」を戻しました。`,
+    });
+  }
 
   /** 採用: 書き直しを取り消して灯す */
   function adoptChar(char: string) {
@@ -83,6 +124,9 @@ export default function Upload(props: Props) {
     () =>
       glyphStatuses().filter((g) => g.status !== 'empty' && !excludedChars().has(g.char)).length,
   );
+
+  // 除外一覧のうち、戻すとフォントにある字（読み込んだ既存フォント等）を置き換える字があるか
+  const unusedReplacesExisting = createMemo(() => unusedExcluded().some(replacesExistingGlyph));
 
   function addMessage(msg: ProcessMessage) {
     setMessages((prev) => [...prev, msg]);
@@ -147,6 +191,9 @@ export default function Upload(props: Props) {
         );
         setGlyphStatuses(merged.statuses);
         setScanResult({ glyphs: merged.glyphs });
+        setUnusedExcluded((prev) =>
+          mergeUnusedExcluded(prev, newGlyphStatuses, result.unusedExcluded),
+        );
 
         const total = merged.statuses.length;
         const found = merged.statuses.filter((g) => g.status === 'found').length;
@@ -159,7 +206,8 @@ export default function Upload(props: Props) {
       } else {
         // 新規スキャン
         setGlyphStatuses(newGlyphStatuses);
-        setScanResult(result);
+        setScanResult({ glyphs: result.glyphs });
+        setUnusedExcluded(result.unusedExcluded);
         const found = result.glyphs.length;
         const total = newGlyphStatuses.length;
         addMessage({
@@ -326,6 +374,7 @@ export default function Upload(props: Props) {
     setGlyphStatuses([]);
     setCorrectedPages([]);
     setScanResult(null);
+    setUnusedExcluded([]);
     setExcludedChars(new Set<string>());
     setAdoptedChars(new Set<string>());
   }
@@ -470,7 +519,10 @@ export default function Upload(props: Props) {
           <div class="section__body">
             <ul>
               <li>ページ番号はQRコードから自動で読み取ります。</li>
-              <li>同じ文字を2マス書いたときは、チェックした方を優先します。</li>
+              <li>同じ文字を2マス書いたときは、右のマス（後に書いた方）を優先します。</li>
+              <li>
+                下の「使わない」欄に何か書いたマスは、フォントに入れません。除外した字は一覧に出るので、あとから戻せます。
+              </li>
               <li>読み込んだ文字を消すときは「リセット」を使います。</li>
             </ul>
           </div>
@@ -525,6 +577,39 @@ export default function Upload(props: Props) {
           onAdopt={adoptChar}
           onRewrite={rewriteChar}
         />
+      </Show>
+
+      {/* 「使わない」印で除外した字: 黙って欠字にせず、一覧して戻せるようにする */}
+      <Show when={unusedExcluded().length > 0}>
+        <section class="page-section">
+          <h2>「使わない」印で除外した字を確認してください</h2>
+          <div class="section__body">
+            <p>
+              「使わない」欄に書き込みがあったため、フォントに入れていない字です。戻す字を選んでください。
+              <Show when={unusedReplacesExisting()}>
+                {' '}
+                <span class="unused-note">
+                  すでにフォントにある字は、戻すとこの字に
+                  <span class="unused-note__nowrap">置き換わります。</span>
+                </span>
+              </Show>
+            </p>
+            <ul class="unused-list">
+              <For each={unusedExcluded()}>
+                {(item) => (
+                  <li class="unused-list__item">
+                    <Show when={item.cellImageDataUrl}>
+                      <img class="unused-list__thumb" src={item.cellImageDataUrl} alt={item.char} />
+                    </Show>
+                    <button class="act" onClick={() => restoreUnused(item)}>
+                      戻す
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        </section>
       </Show>
 
       {/* 出口バー: 仕分けの出口が常に見える（review 中固定表示） */}

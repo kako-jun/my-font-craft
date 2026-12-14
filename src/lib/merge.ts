@@ -1,4 +1,4 @@
-import type { GlyphStatus } from './scanner/processor';
+import type { GlyphStatus, UnusedExcludedGlyph } from './scanner/processor';
 import type { VectorGlyph } from './font/builder';
 
 /**
@@ -96,4 +96,71 @@ export function mergeImportIntoExisting(
   const glyphs = [...keptGlyphs, ...addedGlyphs];
 
   return { statuses, glyphs };
+}
+
+/**
+ * 「使わない」印で除外した字を戻す（#142）。
+ * 除外されていたグリフをその字のベースグリフとしてフォントへ入れ、ステータスを found にする。
+ * 同じ字に既存のグリフ（ベース・alt）があれば置き換える（戻した方を使う意思表示のため）。
+ * 元のステータスが無ければ（通常は無い）末尾に足す。
+ */
+export function restoreUnusedExcluded(
+  prevStatuses: GlyphStatus[],
+  prevGlyphs: VectorGlyph[],
+  item: UnusedExcludedGlyph,
+): { statuses: GlyphStatus[]; glyphs: VectorGlyph[] } {
+  const restored: GlyphStatus = {
+    char: item.char,
+    unicode: item.unicode,
+    pageIndex: item.pageIndex,
+    row: item.row,
+    col: item.col,
+    status: 'found',
+    cellImageDataUrl: item.cellImageDataUrl,
+  };
+  const hasStatus = prevStatuses.some((gs) => gs.unicode === item.unicode);
+  const statuses = hasStatus
+    ? prevStatuses.map((gs) => (gs.unicode === item.unicode ? restored : gs))
+    : [...prevStatuses, restored];
+
+  const keptGlyphs = prevGlyphs.filter((g) => {
+    if (g.unicode) return g.unicode !== item.unicode;
+    const baseUnicode = parseInt(g.name.replace(/^uni/, '').replace(/\.alt\d+$/, ''), 16);
+    return isNaN(baseUnicode) || baseUnicode !== item.unicode;
+  });
+  return { statuses, glyphs: [...keptGlyphs, item.glyph] };
+}
+
+/**
+ * 新しいスキャンで得た「使わない」除外一覧を、既存の一覧にマージする（#142）。
+ * 新しいスキャンで採用された字・新たに除外された字は前の情報が古いので置き換える（後勝ち）。
+ */
+export function mergeUnusedExcluded(
+  prev: UnusedExcludedGlyph[],
+  newStatuses: GlyphStatus[],
+  next: UnusedExcludedGlyph[],
+): UnusedExcludedGlyph[] {
+  const replaced = new Set<number>();
+  for (const gs of newStatuses) {
+    if (gs.status === 'found') replaced.add(gs.unicode);
+  }
+  for (const item of next) replaced.add(item.unicode);
+  return [...prev.filter((p) => !replaced.has(p.unicode)), ...next];
+}
+
+/**
+ * 書き直し（リトライ PDF）の対象の字を返す（#142）。
+ * 未検出（empty）の字と、利用者が「書き直し」に仕分けた字。
+ * 「使わない」印で除外した字は、利用者が使わないと決めた字なので含めない
+ * （一覧で確認でき、戻すこともできる）。
+ */
+export function computeMissingChars(
+  statuses: GlyphStatus[],
+  rewriteChars: ReadonlySet<string>,
+  unusedExcluded: UnusedExcludedGlyph[],
+): string[] {
+  const unused = new Set(unusedExcluded.map((u) => u.unicode));
+  return statuses
+    .filter((g) => (g.status === 'empty' || rewriteChars.has(g.char)) && !unused.has(g.unicode))
+    .map((g) => g.char);
 }

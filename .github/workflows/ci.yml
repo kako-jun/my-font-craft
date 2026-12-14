@@ -6,18 +6,30 @@ on:
     branches: [main]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli
+      - uses: jetli/wasm-pack-action@v0.4.0
       - run: npm ci
+      # src/wasm は git 管理外。tsc が loader.ts の import('../../wasm/mfc.js') を解決するのに要る
+      - run: cd cli && wasm-pack build --target web --out-dir ../src/wasm
       - run: npm run check
       - run: npm test
+      - run: cd cli && cargo test
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

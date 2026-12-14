@@ -37,9 +37,6 @@ pub fn generate_template(output_path: &Path, with_glyphs: bool) -> Result<(), St
     qr::draw_qr_on_image(&mut img, &qr_data.to_string())?;
     log!("  QRコード描画完了");
 
-    // シアンサンプル
-    draw_cyan_sample(&mut img);
-
     // ダミー文字（--with-glyphs 時）
     if with_glyphs {
         draw_dummy_glyphs(&mut img);
@@ -133,10 +130,29 @@ fn draw_center_marker(img: &mut RgbaImage) {
     log!("  中心マーカー描画完了 ({}x{}mm 塗りつぶし四角、白境界付き)", layout::CENTER_MARKER_SIZE, layout::CENTER_MARKER_SIZE);
 }
 
-/// セルグリッドを描画
+/// 黒枠を描画する。公称位置（mm、枠線の中心）を中心に FRAME_LINE_WIDTH の太さで引く。
+/// 4辺を塗りつぶし矩形で描くので、隣接する枠（マスと「使わない」欄）が辺を共有しても
+/// 互いを消さない
+fn draw_frame(img: &mut RgbaImage, x_mm: f64, y_mm: f64, w_mm: f64, h_mm: f64) {
+    let black = Rgba([0, 0, 0, 255]);
+    let half = layout::FRAME_LINE_WIDTH / 2.0;
+    let x0 = layout::mm_to_px(x_mm - half).round() as u32;
+    let y0 = layout::mm_to_px(y_mm - half).round() as u32;
+    let x1 = layout::mm_to_px(x_mm + w_mm + half).round() as u32;
+    let y1 = layout::mm_to_px(y_mm + h_mm + half).round() as u32;
+    let t = layout::mm_to_px(layout::FRAME_LINE_WIDTH).round().max(1.0) as u32;
+    fill_rect(img, x0, y0, x1 - x0, t, black); // 上辺
+    fill_rect(img, x0, y1 - t, x1 - x0, t, black); // 下辺
+    fill_rect(img, x0, y0, t, y1 - y0, black); // 左辺
+    fill_rect(img, x1 - t, y0, t, y1 - y0, black); // 右辺
+}
+
+/// セルグリッドを描画（黒枠のみ。枠の内側にガイドは置かない）
 fn draw_cell_grid(img: &mut RgbaImage) {
     let black = Rgba([0, 0, 0, 255]);
-    let cyan = Rgba([layout::COLOR_CYAN[0], layout::COLOR_CYAN[1], layout::COLOR_CYAN[2], 255]);
+    let half = layout::FRAME_LINE_WIDTH / 2.0;
+    let tick_w = layout::mm_to_px(layout::TICK_LINE_WIDTH).round().max(1.0) as u32;
+    let tick_len = layout::mm_to_px(layout::TICK_LENGTH).round() as u32;
 
     for row in 0..layout::ROWS {
         for col in 0..layout::COLS {
@@ -145,71 +161,34 @@ fn draw_cell_grid(img: &mut RgbaImage) {
             }
             for cell_idx in 0..2 {
                 let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
-                let px_x = layout::mm_to_px(mm_x).round() as u32;
-                let px_y = layout::mm_to_px(mm_y).round() as u32;
-                let cell_px = layout::mm_to_px(layout::CELL_SIZE).round() as u32;
-                let inner_px = layout::mm_to_px(layout::INNER_SIZE).round() as u32;
-                let check_px = layout::mm_to_px(layout::CHECK_HEIGHT).round() as u32;
 
-                // 黒の外枠（15mm四方）
-                draw_rect_outline(img, px_x, px_y, cell_px, cell_px, black);
+                // 黒枠（文字を書く枠）
+                draw_frame(img, mm_x, mm_y, layout::CELL_SIZE, layout::CELL_SIZE);
+                // 「使わない」欄（黒枠のみ・中身は空。枠の直下に隣接）
+                draw_frame(
+                    img,
+                    mm_x,
+                    mm_y + layout::CELL_SIZE,
+                    layout::CELL_SIZE,
+                    layout::UNUSED_HEIGHT,
+                );
 
-                // シアンの内枠（10mm四方、中央配置）
-                let offset = (cell_px - inner_px) / 2;
-                draw_rect_outline(img, px_x + offset, px_y + offset, inner_px, inner_px, cyan);
-
-                // ベースライン/センターガイド（#111、シアン=スキャン時に除去される）
-                // ベースライン: 内枠下端の GUIDE_BASELINE_OFFSET_MM(1.2mm) 上 = em の y=0
-                let inner_offset_mm = (layout::CELL_SIZE - layout::INNER_SIZE) / 2.0;
+                // 英数字用の目盛り（黒枠の外側）
+                // ベースライン: 枠の左外、枠の内側下端から BASELINE_TICK_OFFSET_MM 上
                 let baseline_y = layout::mm_to_px(
-                    mm_y + inner_offset_mm + layout::INNER_SIZE - layout::GUIDE_BASELINE_OFFSET_MM,
+                    mm_y + layout::CELL_SIZE - half - layout::BASELINE_TICK_OFFSET_MM,
                 )
                 .round() as u32;
-                fill_rect(img, px_x + offset, baseline_y, inner_px, 1, cyan);
-                // センターガイド: 内枠中央の縦線
-                let center_x = layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as u32;
-                fill_rect(img, center_x, px_y + offset, 1, inner_px, cyan);
-
-                // チェック欄（3mm、セル外枠の直下）
-                let check_y = px_y + cell_px;
-                draw_rect_outline(img, px_x, check_y, cell_px, check_px, black);
+                let bx = layout::mm_to_px(mm_x - half).round() as u32;
+                fill_rect(img, bx - tick_len, baseline_y - tick_w / 2, tick_len, tick_w, black);
+                // センター: 枠の上外、枠の水平中央
+                let cx = layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as u32;
+                let ty = layout::mm_to_px(mm_y - half).round() as u32;
+                fill_rect(img, cx - tick_w / 2, ty - tick_len, tick_w, tick_len, black);
             }
-
-            // 見本文字エリア（10mm四方）
-            let (sx, sy) = layout::get_sample_position(row, col);
-            let spx = layout::mm_to_px(sx).round() as u32;
-            let spy = layout::mm_to_px(sy).round() as u32;
-            let sample_px = layout::mm_to_px(layout::SAMPLE_WIDTH).round() as u32;
-            let cell_h_px = layout::mm_to_px(layout::CELL_SIZE).round() as u32;
-            draw_rect_outline(img, spx, spy, sample_px, cell_h_px, black);
         }
     }
     log!("  セルグリッド描画完了 ({}列×{}行×2マス)", layout::COLS, layout::ROWS);
-}
-
-/// 矩形の外枠を描画
-fn draw_rect_outline(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, color: Rgba<u8>) {
-    let max_x = (x + w).min(img.width());
-    let max_y = (y + h).min(img.height());
-
-    // 上辺・下辺
-    for px in x..max_x {
-        if y < img.height() {
-            img.put_pixel(px, y, color);
-        }
-        if max_y > 0 && max_y - 1 < img.height() {
-            img.put_pixel(px, max_y - 1, color);
-        }
-    }
-    // 左辺・右辺
-    for py in y..max_y {
-        if x < img.width() {
-            img.put_pixel(x, py, color);
-        }
-        if max_x > 0 && max_x - 1 < img.width() {
-            img.put_pixel(max_x - 1, py, color);
-        }
-    }
 }
 
 /// グレースケールバーを描画（左右に10段階）
@@ -253,157 +232,68 @@ fn fill_rect(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, color: Rgba<u8
     }
 }
 
-/// ダミー文字とチェックマークを描画（採用判定テスト用）
+/// ダミー文字と「使わない」欄の書き込みを描画（採用判定テスト用）
 /// 全パターンを網羅的にテスト
 fn draw_dummy_glyphs(img: &mut RgbaImage) {
     let black = Rgba([0, 0, 0, 255]);
-    let inner_offset = (layout::CELL_SIZE - layout::INNER_SIZE) / 2.0;
 
-    // (row, col, cell_idx, fill_ratio, has_check)
-    // has_check: false=空欄, true=✓
+    // (row, col, cell_idx, fill_ratio, unused_mark)
+    // fill_ratio: 0.0 = 字なし。unused_mark: 「使わない」欄に書き込みがあるか
     let test_cells: &[(usize, usize, usize, f64, bool)] = &[
-        // Row0 Col0: 両方記入、マークなし → 右(I1)を採用
+        // Row0 Col0: 両方記入、欄は空 → 候補2つ → 右(I1)を採用
         (0, 0, 0, 0.5, false),
         (0, 0, 1, 0.5, false),
-        // Row0 Col1: 左に✓ → 左(I0)を採用
-        (0, 1, 0, 0.5, true),
-        (0, 1, 1, 0.5, false),
-        // Row0 Col2: 両方✓ → 右(I1)採用
+        // Row0 Col1: 右だけ「使わない」 → 候補は左だけ → 左(I0)を採用
+        (0, 1, 0, 0.5, false),
+        (0, 1, 1, 0.5, true),
+        // Row0 Col2: 両方「使わない」 → 候補0 → 採用なし
         (0, 2, 0, 0.5, true),
         (0, 2, 1, 0.5, true),
         // Row1 Col0: 片方だけ記入 → それを採用
         (1, 0, 0, 0.5, false),
-        // Row1 Col1: 両方記入、右に✓ → 右(I1)を採用
-        (1, 1, 0, 0.5, false),
-        (1, 1, 1, 0.5, true),
+        // Row1 Col1: 左だけ「使わない」 → 候補は右だけ → 右(I1)を採用
+        (1, 1, 0, 0.5, true),
+        (1, 1, 1, 0.5, false),
         // Row1 Col2: 両方空 → 採用なし（何も描画しない）
         // Row1 Col3: 小さい文字の検出限界テスト
         (1, 3, 0, 0.1, false),
+        // Row2 Col0: 字なしで欄だけ書き込み → 候補なし（採用なし）
+        (2, 0, 0, 0.0, true),
     ];
 
-    for &(row, col, cell_idx, fill_ratio, has_check) in test_cells {
-        // 文字領域にダミー描画
+    for &(row, col, cell_idx, fill_ratio, unused_mark) in test_cells {
+        // 黒枠の内側（グリフ領域）の中央にダミー描画
         let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
-        let inner_px = layout::mm_to_px(layout::INNER_SIZE).round() as u32;
-        let px_x = layout::mm_to_px(mm_x + inner_offset).round() as u32;
-        let px_y = layout::mm_to_px(mm_y + inner_offset).round() as u32;
-        let glyph_size = (inner_px as f64 * fill_ratio).round() as u32;
-        let glyph_offset = (inner_px - glyph_size) / 2;
-        fill_rect(img, px_x + glyph_offset, px_y + glyph_offset, glyph_size, glyph_size, black);
+        let box_px = layout::mm_to_px(layout::GLYPH_BOX_SIZE).round() as u32;
+        let px_x = layout::mm_to_px(mm_x + layout::FRAME_LINE_WIDTH / 2.0).round() as u32;
+        let px_y = layout::mm_to_px(mm_y + layout::FRAME_LINE_WIDTH / 2.0).round() as u32;
+        let glyph_size = (box_px as f64 * fill_ratio).round() as u32;
+        if glyph_size > 0 {
+            let glyph_offset = (box_px - glyph_size) / 2;
+            fill_rect(img, px_x + glyph_offset, px_y + glyph_offset, glyph_size, glyph_size, black);
+        }
 
-        // チェック欄にマーク描画（✓のみ）
-        if has_check {
-            let cell_px = layout::mm_to_px(layout::CELL_SIZE).round() as u32;
-            let check_h = layout::mm_to_px(layout::CHECK_HEIGHT).round() as u32;
-            let check_x = layout::mm_to_px(mm_x).round() as u32;
-            let check_y = layout::mm_to_px(mm_y + layout::CELL_SIZE).round() as u32;
-
-            // ✓マーク: チェック欄の中央に太いV字
-            let mid_x = check_x + cell_px / 2;
-            let mid_y = check_y + check_h / 2;
-            let arm = (check_h as i32).max(8);
-            // 左下がり短線
-            for i in 0..arm {
+        // 「使わない」欄に書き込み（形は問わない。ここでは欄を横切る太めの斜線）
+        if unused_mark {
+            let ux0 = layout::mm_to_px(mm_x + 2.0).round() as i32;
+            let ux1 = layout::mm_to_px(mm_x + layout::CELL_SIZE - 2.0).round() as i32;
+            let uy0 = layout::mm_to_px(mm_y + layout::CELL_SIZE + 0.9).round() as i32;
+            let uy1 = layout::mm_to_px(mm_y + layout::CELL_SIZE + layout::UNUSED_HEIGHT - 0.9)
+                .round() as i32;
+            let steps = ux1 - ux0;
+            for i in 0..steps {
+                let x = ux0 + i;
+                let y = uy0 + (uy1 - uy0) * i / steps.max(1);
                 for t in -2i32..=2 {
-                    let px = (mid_x as i32 - arm / 2 + i) as u32;
-                    let py = (mid_y as i32 - arm / 4 + i / 2 + t) as u32;
-                    if px < img.width() && py < img.height() {
-                        img.put_pixel(px, py, black);
-                    }
-                }
-            }
-            // 右上がり長線
-            for i in 0..(arm * 2) {
-                for t in -2i32..=2 {
-                    let px = (mid_x as i32 - arm / 2 + arm + i) as u32;
-                    let py = (mid_y as i32 + arm / 4 - i / 3 + t) as u32;
-                    if px < img.width() && py > 0 && py < img.height() {
-                        img.put_pixel(px, py, black);
+                    let py = y + t;
+                    if x >= 0 && py >= 0 && (x as u32) < img.width() && (py as u32) < img.height() {
+                        img.put_pixel(x as u32, py as u32, black);
                     }
                 }
             }
         }
     }
 
-    log!("  ダミー文字+チェックマーク描画完了 (採用判定テスト用)");
+    log!("  ダミー文字+「使わない」欄の書き込み描画完了 (採用判定テスト用)");
 }
 
-/// シアンサンプルを描画
-fn draw_cyan_sample(img: &mut RgbaImage) {
-    let x = layout::mm_to_px(layout::CYAN_SAMPLE_X).round() as u32;
-    let y = layout::mm_to_px(layout::CYAN_SAMPLE_Y).round() as u32;
-    let size = layout::mm_to_px(layout::CYAN_SAMPLE_SIZE).round() as u32;
-    let cyan = Rgba([layout::COLOR_CYAN[0], layout::COLOR_CYAN[1], layout::COLOR_CYAN[2], 255]);
-    fill_rect(img, x, y, size, size, cyan);
-    log!("  シアンサンプル描画完了");
-}
-
-// ── テスト（#111 QA） ──
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guide_pixels_fall_within_erase_band() {
-        // 描画（template.rs）と除去（pipeline.rs erase_grid_lines）のパリティ検証:
-        // 内枠の内側に描かれた全シアン画素（= ガイド線）が、erase のガイド帯
-        // （公称位置 ±4px）に収まること。描画側の座標丸めが erase 帯からずれると
-        // ガイドが消し残される回帰をここで検知する
-        let path = std::env::temp_dir().join("mfc-test-guide-parity-template.png");
-        generate_template(&path, false).expect("テンプレート生成");
-        let img = image::open(&path).expect("テンプレート読込").into_rgba8();
-        let _ = std::fs::remove_file(&path);
-
-        let cyan = Rgba([
-            layout::COLOR_CYAN[0],
-            layout::COLOR_CYAN[1],
-            layout::COLOR_CYAN[2],
-            255,
-        ]);
-        let mut guide_pixels = 0u64;
-
-        for row in 0..layout::ROWS {
-            for col in 0..layout::COLS {
-                if layout::is_skipped_cell(row, col) {
-                    continue;
-                }
-                for cell_idx in 0..2 {
-                    let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
-                    let inner_offset = (layout::CELL_SIZE - layout::INNER_SIZE) / 2.0;
-                    let ix = layout::mm_to_px(mm_x + inner_offset).round() as i64;
-                    let iy = layout::mm_to_px(mm_y + inner_offset).round() as i64;
-                    let inner_px = layout::mm_to_px(layout::INNER_SIZE).round() as i64;
-                    // erase_grid_lines と同じ丸めで公称位置を算出（パリティの基準）
-                    let baseline_y = layout::mm_to_px(
-                        mm_y + inner_offset + layout::INNER_SIZE
-                            - layout::GUIDE_BASELINE_OFFSET_MM,
-                    )
-                    .round() as i64;
-                    let center_x =
-                        layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as i64;
-
-                    // 内枠線（境界 1px）を除いた内側だけ走査 → 残るシアンはガイドのみ
-                    for y in (iy + 3)..(iy + inner_px - 3) {
-                        for x in (ix + 3)..(ix + inner_px - 3) {
-                            if *img.get_pixel(x as u32, y as u32) == cyan {
-                                guide_pixels += 1;
-                                let near_baseline = (y - baseline_y).abs() <= 4;
-                                let near_center = (x - center_x).abs() <= 4;
-                                assert!(
-                                    near_baseline || near_center,
-                                    "erase帯(±4px)外のガイド画素 ({x},{y}) R{row:02}C{col:02}_I{cell_idx}: baseline_y={baseline_y}, center_x={center_x}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        assert!(
-            guide_pixels > 0,
-            "ガイド画素が1つも見つからない（描画が失われている or 色が変わった）"
-        );
-    }
-}

@@ -17,11 +17,9 @@ const MOCK_SCANS_DIR = path.join(__dirname, '..', 'fixtures', 'mock-scans');
 
 test.describe('フルフロー: テンプレート→スキャン→フォント生成', () => {
   test('テンプレートPDFをダウンロードできる', async ({ page }) => {
-    await page.goto('/');
-
-    // テンプレートページへ遷移（ヘッダー nav は <a> リンク化済み、ホーム大ボタンは <button>）
-    await page.getByRole('link', { name: '1. テンプレート', exact: true }).click();
-    await expect(page.locator('h2')).toContainText('テンプレートを印刷する');
+    // テンプレートページへ直接遷移（ヘッダー nav は 62a89ce で撤去済み）
+    await page.goto('/template');
+    await expect(page.locator('h1')).toContainText('テンプレートを印刷する');
 
     // ひらがなのみチェック（他を外す）
     const checkboxes = page.locator('.checkbox-group label');
@@ -41,7 +39,7 @@ test.describe('フルフロー: テンプレート→スキャン→フォント
 
     // PDFダウンロード
     const downloadPromise = page.waitForEvent('download');
-    await page.click('text=PDFをダウンロード');
+    await page.getByRole('button', { name: 'PDFをダウンロード' }).click();
     const download = await downloadPromise;
 
     expect(download.suggestedFilename()).toBe('MyFontCraft-template.pdf');

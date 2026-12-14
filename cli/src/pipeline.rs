@@ -39,11 +39,15 @@ pub struct ProcessedCell {
     pub char_index: Option<usize>,
     pub is_empty: bool,
     pub adopted: bool,
+    /// 「使わない」印で除外された（字はあるが「使わない」欄に書き込みがある）。
+    /// 黙って欠字にせず、レビュー画面で一覧して戻せるようにするためのフラグ。
+    /// 除外セルにも `paths` を埋める（戻したときにそのままグリフにできる）
+    pub excluded_by_unused: bool,
     pub cell_index: usize,
     pub image_data: Vec<u8>, // RGBA生データ（二値化済み: 白背景+黒ストローク）
     pub width: u32,
     pub height: u32,
-    /// ベジェパス配列（輪郭単位）。採用セルのみ埋める（空配列の場合あり）
+    /// ベジェパス配列（輪郭単位）。採用セルと「使わない」印で除外されたセルのみ埋める（空配列の場合あり）
     pub paths: Vec<Vec<PathCommand>>,
     /// セル品質ゲートの結果（#110）。needs_review なら review UI で「要確認」表示する
     pub quality: cell::CellQuality,
@@ -64,10 +68,6 @@ pub struct ProcessResult {
     pub corrected_image: Vec<u8>, // 補正後画像のRGBA
     pub corrected_width: u32,
     pub corrected_height: u32,
-    /// シアンサンプルを検出できたか（#111 QA）。false はモノクロ印刷・色褪せ印刷の
-    /// 可能性があり、色ベースのシアン除去（内枠・ガイド線の主防御）が
-    /// 無効化されているため、scanner 側で UI 警告に昇格する
-    pub cyan_sample_detected: bool,
 }
 
 // ── DPI算出 ──
@@ -287,18 +287,10 @@ pub fn run_pipeline(image_path: &Path, output_dir: &Path) -> Result<(), String> 
         .map_err(|e| format!("保存エラー: {e}"))?;
     log!("  → 07_shadow_corrected.png 保存完了");
 
-    // ステップ9: シアン除去
-    log!("\n=== ステップ9: シアン除去 ===");
-    let (cyan_removed, _cyan_sample_detected) = remove_cyan(&shadow_corrected);
-    cyan_removed
-        .save(output_dir.join("08_cyan_removed.png"))
-        .map_err(|e| format!("保存エラー: {e}"))?;
-    log!("  → 08_cyan_removed.png 保存完了");
-
     // ステップ9.3: 紙白正規化 — erase 前に紙の地色を 255 に寄せる
     // （erase 後だと白ストライプが支配的になりヒストグラムが偏る）
     log!("\n=== ステップ9.3: 紙白正規化 ===");
-    let paper_normalized = normalize_paper_white(&cyan_removed);
+    let paper_normalized = normalize_paper_white(&shadow_corrected);
     paper_normalized
         .save(output_dir.join("08a_normalized.png"))
         .map_err(|e| format!("保存エラー: {e}"))?;
@@ -314,7 +306,7 @@ pub fn run_pipeline(image_path: &Path, output_dir: &Path) -> Result<(), String> 
 
     let normalized = grid_removed;
 
-    // ステップ10: セル切り出し + チェック欄解析 + 採用判定
+    // ステップ10: セル切り出し + 「使わない」欄解析 + 採用判定
     log!("\n=== ステップ10: セル切り出し + 採用判定 ===");
     let cells_dir = output_dir.join("09_cells");
     cell::extract_and_judge(&normalized, &cells_dir)?;
@@ -456,13 +448,9 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
     log!("=== 影補正 ===");
     let shadow_corrected = correct_shadow(&wb_corrected);
 
-    // ステップ9: シアン除去
-    log!("=== シアン除去 ===");
-    let (cyan_removed, cyan_sample_detected) = remove_cyan(&shadow_corrected);
-
     // ステップ9.3: 紙白正規化
     log!("=== 紙白正規化 ===");
-    let paper_normalized = normalize_paper_white(&cyan_removed);
+    let paper_normalized = normalize_paper_white(&shadow_corrected);
 
     // ステップ9.5: 罫線残骸除去
     log!("=== 罫線残骸除去 ===");
@@ -488,9 +476,12 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
             let cell_h = raw_cell.height();
             let (gated_binary, mut quality) = vectorizer::binarize_with_quality(&raw_cell);
             let adopted = cr.adopted.contains(&slot.cell_index);
+            let excluded_by_unused = cr.excluded.contains(&slot.cell_index);
             // 採用セルは vectorize_adopted_with_review を通す。採用されたのにベクター化が
             // 空（MAX ガード発火 or pre-gate 消失）なら needs_review を立てて #108 の
             // 「黙って欠字」を防ぐ（#112）。
+            // 「使わない」印で除外したセルは、レビュー画面で戻せるようにパスだけ作っておく
+            // （要確認フラグは立てない: 採用されていないセルはグリフに影響しない）
             let paths = if adopted {
                 vectorizer::vectorize_adopted_with_review(
                     &gated_binary,
@@ -498,6 +489,8 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
                     cell_h,
                     &mut quality,
                 )
+            } else if excluded_by_unused {
+                vectorizer::vectorize_binary(&gated_binary, cell_w, cell_h)
             } else {
                 Vec::new()
             };
@@ -524,6 +517,7 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
                 char_index,
                 is_empty: slot.is_empty,
                 adopted,
+                excluded_by_unused,
                 cell_index: slot.cell_index,
                 image_data,
                 width: cell_w,
@@ -545,7 +539,6 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
         corrected_image,
         corrected_width,
         corrected_height,
-        cyan_sample_detected,
     })
 }
 
@@ -1540,89 +1533,13 @@ fn sample_region_brightness(img: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> 
     }
 }
 
-// シアン除去のしきい値（緩め: 薄シアン対応）。テストで境界値を固定するため module スコープ
-const CYAN_SAMPLE_SCORE_MIN: f64 = 1.5;
-const CYAN_SCORE_THRESHOLD: i32 = 3;
-const MIN_BRIGHTNESS: i32 = 140;
-
-/// シアン除去: "cyan signature" (G,B が R より高い) を閾値判定で白化
-/// 固定 RGB 距離より、薄いシアン縁まで拾えて黒ストロークを保護しやすい。
-/// - cyan_score = min(G, B) - R: 純シアンなら ~50、薄い縁でも 5〜20。黒ペンは 0 前後
-/// - 暗いピクセル(輝度低)は手書きとしてゲート除外
-///
-/// 戻り値: (処理後画像, シアンサンプルを検出できたか)。
-/// サンプル未検出（= モノクロ印刷・色褪せ印刷の可能性）は第2要素 false。
-/// モノクロ印刷では内枠・ガイド線が薄グレーで印字されて色ベースの除去（L1）が
-/// 無力化し、濃い印字だと第2防御 erase_grid_lines の輝度150保護も同時に素通りする。
-/// そのため未検出は WASM 出力 → scanner の UI 警告に昇格する（#111 QA）
-fn remove_cyan(img: &RgbaImage) -> (RgbaImage, bool) {
-    let sample_x = layout::mm_to_px(layout::CYAN_SAMPLE_X).round() as u32;
-    let sample_y = layout::mm_to_px(layout::CYAN_SAMPLE_Y).round() as u32;
-    let sample_size = layout::mm_to_px(layout::CYAN_SAMPLE_SIZE).round() as u32;
-    let (cyan_r, cyan_g, cyan_b) =
-        sample_region_rgb(img, sample_x, sample_y, sample_size, sample_size);
-    log!("  シアンサンプル平均色: R={cyan_r:.1} G={cyan_g:.1} B={cyan_b:.1}");
-
-    // 検出できなくても erase_grid_lines (inner_margin=5px)
-    // が layout 既知で内枠を白塗りするので即座に致命的ではない
-    let sample_score = cyan_g.min(cyan_b) - cyan_r;
-    if sample_score < CYAN_SAMPLE_SCORE_MIN {
-        log!("  ⚠ シアンサンプルに有意な cyan 成分なし (score={sample_score:.1}) — スキップ");
-        return (img.clone(), false);
-    }
-
-    let mut out = img.clone();
-    let mut removed_count = 0u64;
-
-    for y in 0..img.height() {
-        for x in 0..img.width() {
-            let p = img.get_pixel(x, y);
-            let r = p[0] as i32;
-            let g = p[1] as i32;
-            let b = p[2] as i32;
-            let avg = (r + g + b) / 3;
-            if avg < MIN_BRIGHTNESS {
-                continue;
-            }
-            let cyan_score = g.min(b) - r;
-            if cyan_score >= CYAN_SCORE_THRESHOLD {
-                out.put_pixel(x, y, Rgba([255, 255, 255, 255]));
-                removed_count += 1;
-            }
-        }
-    }
-
-    let total = img.width() as u64 * img.height() as u64;
-    log!(
-        "  シアン除去: {} ピクセル ({:.1}%)",
-        removed_count,
-        removed_count as f64 / total as f64 * 100.0
-    );
-
-    (out, true)
-}
-
 /// 紙白正規化: 紙色（ヒストグラム最頻値）を 255 にスケールし、紙の地色を純白に寄せる
 /// shadow_correct 後でも紙は灰色（~230）のまま残るため、
 /// Sauvola がその濃淡をノイズとして拾う。
 /// 輝度 100 以上の最頻値を「紙色」とみなして線形ストレッチする
 /// （100 未満は手書きインク、100 以上は紙＋シアン残骸＋ノイズ）
 fn normalize_paper_white(img: &RgbaImage) -> RgbaImage {
-    const PAPER_LUMINANCE_FLOOR: usize = 100;
-
-    let mut hist = [0u64; 256];
-    for p in img.pixels() {
-        let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
-        hist[lum.min(255) as usize] += 1;
-    }
-    let mut mode_lum = 230u32;
-    let mut mode_count = 0u64;
-    for (i, &c) in hist.iter().enumerate().skip(PAPER_LUMINANCE_FLOOR) {
-        if c > mode_count {
-            mode_count = c;
-            mode_lum = i as u32;
-        }
-    }
+    let mode_lum = cell::paper_luminance_mode(img).unwrap_or(230);
     if mode_lum < 180 {
         log!("  ⚠ 紙色モードが低すぎ ({mode_lum}) — 正規化をスキップ");
         return img.clone();
@@ -1646,12 +1563,15 @@ fn normalize_paper_white(img: &RgbaImage) -> RgbaImage {
     out
 }
 
-/// 罫線残骸除去: レイアウト定数から罫線位置を算出し、±2px を白で塗りつぶす
+/// 罫線残骸除去: レイアウト定数から黒枠（マスと「使わない」欄）の位置を算出し、
+/// 線の中心から ±6px を白で塗りつぶす。
+///
+/// テンプレ v4（#142）は黒枠のみで、枠の内側にガイドはない。枠の内縁は公称位置の
+/// 0.2mm 内側にあるので、±6px（0.5mm@300dpi）の帯は枠線と台形補正+TPS 後の残差ズレ
+/// （#34）の一部を消す。この帯の外側の枠の切り出し（吸着と切れ端の分離）は #143 の担当。
+/// 輝度 150 未満の濃い画素は手書きとして保護する（is_overpaintable）。
 fn erase_grid_lines(img: &RgbaImage) -> RgbaImage {
     let mut out = img.clone();
-    // #34: 2px では TPS 後の残差ズレ（数px）で外枠の消し残しが発生するケースがあった。
-    // 手書き文字は内枠（cyan）より内側に集中する前提で、外枠の消し幅は 6px まで拡張する。
-    // 6px = 0.5mm@300dpi なので手書きへの影響は実質ゼロ。
     let line_margin = 6u32;
 
     for row in 0..layout::ROWS {
@@ -1663,6 +1583,7 @@ fn erase_grid_lines(img: &RgbaImage) -> RgbaImage {
             for cell_idx in 0..2 {
                 let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
 
+                // 黒枠（上辺・左辺・右辺）。下辺は「使わない」欄の上辺と共有
                 erase_horizontal_line(&mut out, mm_x, mm_y, layout::CELL_SIZE, line_margin);
                 erase_horizontal_line(
                     &mut out,
@@ -1680,89 +1601,24 @@ fn erase_grid_lines(img: &RgbaImage) -> RgbaImage {
                     line_margin,
                 );
 
-                // 内枠（シアン）は台形補正の残差＋縁のぼかしで幅が出やすいので、
-                // 外枠より広いマージンで塗り潰す。手書きは内枠線の内側に集中する前提
-                let inner_margin = 5u32;
-                let inner_offset = (layout::CELL_SIZE - layout::INNER_SIZE) / 2.0;
-                let ix = mm_x + inner_offset;
-                let iy = mm_y + inner_offset;
-                erase_horizontal_line(&mut out, ix, iy, layout::INNER_SIZE, inner_margin);
-                erase_horizontal_line(
-                    &mut out,
-                    ix,
-                    iy + layout::INNER_SIZE,
-                    layout::INNER_SIZE,
-                    inner_margin,
-                );
-                erase_vertical_line(&mut out, ix, iy, layout::INNER_SIZE, inner_margin);
-                erase_vertical_line(
-                    &mut out,
-                    ix + layout::INNER_SIZE,
-                    iy,
-                    layout::INNER_SIZE,
-                    inner_margin,
-                );
-
-                // ベースライン/センターガイド線（#111）。
-                // 除去の主防御はシアン除去。ここは layout 既知の第2防御で、
-                // 輝度150未満の手書きストロークは is_overpaintable が保護する。
-                // ガイド線はセル中央付近を横切るため、シアン除去も本白塗りも
-                // 抜けた場合はセル品質ゲート（#110）の境界接触除去には掛からない
-                // （境界帯に触れない）— ゲートはあくまで保険であり主防御ではない
-                // 4px は帯の中で最小: ガイドは手書きの最密集地帯（書く領域の中央）を
-                // 通るため外枠 6px・内枠 5px より狭くして誤白塗りの面を減らす。
-                // TPS 残差が 4px を超えるケースはシアン除去（色ベース・位置非依存）が主防御
-                let guide_margin = 4u32;
-                erase_horizontal_line(
-                    &mut out,
-                    ix,
-                    iy + layout::INNER_SIZE - layout::GUIDE_BASELINE_OFFSET_MM,
-                    layout::INNER_SIZE,
-                    guide_margin,
-                );
-                erase_vertical_line(
-                    &mut out,
-                    mm_x + layout::CELL_SIZE / 2.0,
-                    iy,
-                    layout::INNER_SIZE,
-                    guide_margin,
-                );
-
-                let check_y = mm_y + layout::CELL_SIZE;
+                // 「使わない」欄（下辺・左辺・右辺）
+                let unused_y = mm_y + layout::CELL_SIZE;
                 erase_horizontal_line(
                     &mut out,
                     mm_x,
-                    check_y + layout::CHECK_HEIGHT,
+                    unused_y + layout::UNUSED_HEIGHT,
                     layout::CELL_SIZE,
                     line_margin,
                 );
-                erase_vertical_line(&mut out, mm_x, check_y, layout::CHECK_HEIGHT, line_margin);
+                erase_vertical_line(&mut out, mm_x, unused_y, layout::UNUSED_HEIGHT, line_margin);
                 erase_vertical_line(
                     &mut out,
                     mm_x + layout::CELL_SIZE,
-                    check_y,
-                    layout::CHECK_HEIGHT,
+                    unused_y,
+                    layout::UNUSED_HEIGHT,
                     line_margin,
                 );
             }
-
-            let (sx, sy) = layout::get_sample_position(row, col);
-            erase_horizontal_line(&mut out, sx, sy, layout::SAMPLE_WIDTH, line_margin);
-            erase_horizontal_line(
-                &mut out,
-                sx,
-                sy + layout::CELL_SIZE,
-                layout::SAMPLE_WIDTH,
-                line_margin,
-            );
-            erase_vertical_line(&mut out, sx, sy, layout::CELL_SIZE, line_margin);
-            erase_vertical_line(
-                &mut out,
-                sx + layout::SAMPLE_WIDTH,
-                sy,
-                layout::CELL_SIZE,
-                line_margin,
-            );
         }
     }
 
@@ -1841,15 +1697,35 @@ fn find_grid_line_x(binary: &GrayImage, expected_x: i32, y: u32, search_range: i
             if x < 0 || x as u32 >= binary.width() {
                 continue;
             }
-            if binary.get_pixel(x as u32, sy)[0] == 0 {
-                if dx.abs() < min_dist {
-                    min_dist = dx.abs();
-                    best_x = Some(x);
-                }
+            if binary.get_pixel(x as u32, sy)[0] == 0
+                && dx.abs() < min_dist
+                && is_vertical_line_pixel(binary, x as u32, sy)
+            {
+                min_dist = dx.abs();
+                best_x = Some(x);
             }
         }
     }
     best_x
+}
+
+/// 縦罫線とみなす最小の縦の連なり（上下それぞれのピクセル数）。
+/// 40px ≒ 3.4mm@300dpi。ごま塩ノイズ・手書きの点や短い線は縦罫線とみなさない
+const GRID_LINE_HALF_RUN_PX: u32 = 40;
+
+/// (x, y) の黒ピクセルが縦罫線の一部か（上下に黒が 9 割以上連なるか）
+///
+/// 以前は黒画素が1つあれば罫線とみなしていたため、ごま塩ノイズ1点で偽の罫線を拾い、
+/// 偽の微小回転（数 px のズレ）を掛けていた。テンプレ v4（#142）は切り出し余白が
+/// 狭い（0.8mm）ため、その数 px のズレが枠の写り込みになって表に出た。
+fn is_vertical_line_pixel(binary: &GrayImage, x: u32, y: u32) -> bool {
+    let y0 = y.saturating_sub(GRID_LINE_HALF_RUN_PX);
+    let y1 = (y + GRID_LINE_HALF_RUN_PX).min(binary.height().saturating_sub(1));
+    let total = (y1 - y0 + 1) as f64;
+    let dark = (y0..=y1)
+        .filter(|&yy| binary.get_pixel(x, yy)[0] == 0)
+        .count() as f64;
+    dark / total >= 0.9
 }
 
 /// 微小角度の回転補正（ページ中心を基準に回転）
@@ -1910,254 +1786,366 @@ mod image_ops_tests {
         )
     }
 
-    /// セル(0,0,I0) のガイド線公称位置（erase_grid_lines と同じ丸めで算出）
-    /// 戻り値: (baseline_y, center_x, inner_left_x, inner_top_y)
-    fn cell_guide_coords() -> (u32, u32, u32, u32) {
-        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
-        let inner_offset = (layout::CELL_SIZE - layout::INNER_SIZE) / 2.0;
-        let ix = mm_x + inner_offset;
-        let iy = mm_y + inner_offset;
-        let baseline_y =
-            layout::mm_to_px(iy + layout::INNER_SIZE - layout::GUIDE_BASELINE_OFFSET_MM).round()
-                as u32;
-        let center_x = layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as u32;
-        let inner_left_x = layout::mm_to_px(ix).round() as u32;
-        let inner_top_y = layout::mm_to_px(iy).round() as u32;
-        (baseline_y, center_x, inner_left_x, inner_top_y)
-    }
-
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
 
+    /// セル(0,0,I0) の黒枠の上辺 y と、上辺・左辺の検査に使う座標（erase_grid_lines と同じ丸め）
+    /// 戻り値: (top_y, left_x, right_x)
+    fn frame_coords() -> (u32, u32, u32) {
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let top_y = layout::mm_to_px(mm_y).round() as u32;
+        let left_x = layout::mm_to_px(mm_x).round() as u32;
+        let right_x = layout::mm_to_px(mm_x + layout::CELL_SIZE).round() as u32;
+        (top_y, left_x, right_x)
+    }
+
     #[test]
-    fn erase_grid_lines_whitens_baseline_guide_within_margin_only() {
-        // ガイド白塗り帯の境界固定: 公称位置と ±4px は白化、±5px は残存（帯の外）
-        let (baseline_y, center_x, inner_left_x, _) = cell_guide_coords();
+    fn erase_grid_lines_whitens_frame_within_margin_only() {
+        // 枠線の白塗り帯の境界固定: 公称位置と ±6px は白化、±7px は残存（帯の外）
+        let (top_y, left_x, right_x) = frame_coords();
         let gray = Rgba([200, 200, 200, 255]);
-        // 検査セグメントは縦帯（センターガイド ±4px・内枠左 ±5px）を避けた x 範囲
-        let seg_x0 = inner_left_x + 8;
-        let seg_x1 = center_x - 8;
+        // 検査セグメントは左右の縦帯（±6px）を避けた x 範囲
+        let seg_x0 = left_x + 10;
+        let seg_x1 = right_x - 10;
         let mut img = white_page();
         for x in seg_x0..seg_x1 {
-            img.put_pixel(x, baseline_y, gray); // 公称位置
-            img.put_pixel(x, baseline_y + 4, gray); // 帯の内側端（+側、inclusive）
-            img.put_pixel(x, baseline_y + 5, gray); // 帯の外（+側）
-            img.put_pixel(x, baseline_y - 4, gray); // 帯の内側端（-側、inclusive）
-            img.put_pixel(x, baseline_y - 5, gray); // 帯の外（-側）
+            img.put_pixel(x, top_y, gray); // 公称位置
+            img.put_pixel(x, top_y + 6, gray); // 帯の内側端（+側、inclusive）
+            img.put_pixel(x, top_y + 7, gray); // 帯の外（+側）
+            img.put_pixel(x, top_y - 6, gray); // 帯の内側端（-側、inclusive）
+            img.put_pixel(x, top_y - 7, gray); // 帯の外（-側）
         }
         let out = erase_grid_lines(&img);
         for x in seg_x0..seg_x1 {
-            assert_eq!(
-                *out.get_pixel(x, baseline_y),
-                WHITE,
-                "公称位置 x={x} は白化されるべき"
-            );
-            assert_eq!(
-                *out.get_pixel(x, baseline_y + 4),
-                WHITE,
-                "+4px x={x} は白化されるべき"
-            );
-            assert_eq!(
-                *out.get_pixel(x, baseline_y + 5),
-                gray,
-                "+5px x={x} は帯の外で残存すべき"
-            );
-            assert_eq!(
-                *out.get_pixel(x, baseline_y - 4),
-                WHITE,
-                "-4px x={x} は白化されるべき"
-            );
-            assert_eq!(
-                *out.get_pixel(x, baseline_y - 5),
-                gray,
-                "-5px x={x} は帯の外で残存すべき"
-            );
+            assert_eq!(*out.get_pixel(x, top_y), WHITE, "公称位置 x={x} は白化されるべき");
+            assert_eq!(*out.get_pixel(x, top_y + 6), WHITE, "+6px x={x} は白化されるべき");
+            assert_eq!(*out.get_pixel(x, top_y + 7), gray, "+7px x={x} は帯の外で残存すべき");
+            assert_eq!(*out.get_pixel(x, top_y - 6), WHITE, "-6px x={x} は白化されるべき");
+            assert_eq!(*out.get_pixel(x, top_y - 7), gray, "-7px x={x} は帯の外で残存すべき");
         }
     }
 
     #[test]
-    fn erase_grid_lines_whitens_center_guide_within_margin_only() {
-        let (baseline_y, center_x, _, inner_top_y) = cell_guide_coords();
+    fn erase_grid_lines_does_not_touch_inside_of_frame() {
+        // 枠の内側（グリフ領域）はガイドを持たないので、中央の画素は何も消さない
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let cx = layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as u32;
+        let cy = layout::mm_to_px(mm_y + layout::CELL_SIZE / 2.0).round() as u32;
         let gray = Rgba([200, 200, 200, 255]);
-        // 検査セグメントは横帯（内枠上 ±5px・ベースライン ±4px）を避けた y 範囲
-        let seg_y0 = inner_top_y + 8;
-        let seg_y1 = baseline_y - 8;
         let mut img = white_page();
-        for y in seg_y0..seg_y1 {
-            img.put_pixel(center_x, y, gray);
-            img.put_pixel(center_x + 4, y, gray);
-            img.put_pixel(center_x + 5, y, gray);
-            img.put_pixel(center_x - 4, y, gray);
-            img.put_pixel(center_x - 5, y, gray);
+        for d in 0..40 {
+            img.put_pixel(cx + d, cy, gray);
+            img.put_pixel(cx, cy + d, gray);
         }
         let out = erase_grid_lines(&img);
-        for y in seg_y0..seg_y1 {
-            assert_eq!(
-                *out.get_pixel(center_x, y),
-                WHITE,
-                "公称位置 y={y} は白化されるべき"
-            );
-            assert_eq!(
-                *out.get_pixel(center_x + 4, y),
-                WHITE,
-                "+4px y={y} は白化されるべき"
-            );
-            assert_eq!(
-                *out.get_pixel(center_x + 5, y),
-                gray,
-                "+5px y={y} は帯の外で残存すべき"
-            );
-            assert_eq!(
-                *out.get_pixel(center_x - 4, y),
-                WHITE,
-                "-4px y={y} は白化されるべき"
-            );
-            assert_eq!(
-                *out.get_pixel(center_x - 5, y),
-                gray,
-                "-5px y={y} は帯の外で残存すべき"
-            );
+        for d in 0..40 {
+            assert_eq!(*out.get_pixel(cx + d, cy), gray, "枠の内側の横線は消えない");
+            assert_eq!(*out.get_pixel(cx, cy + d), gray, "枠の内側の縦線は消えない");
         }
     }
 
     #[test]
-    fn erase_grid_lines_luminance_boundary_at_150() {
-        // ガイド帯を跨ぐストローク保護の ±1 境界: 輝度149 は保護、150 ちょうどは塗られる
-        // （is_overpaintable: lum >= 150*1000 なら塗ってよい）
-        let (baseline_y, center_x, inner_left_x, _) = cell_guide_coords();
-        let dark149 = Rgba([149, 149, 149, 255]); // lum 149,000 < 150,000 → 保護
-        let dark150 = Rgba([150, 150, 150, 255]); // lum 150,000 >= 150,000 → 塗られる
-        let x149 = inner_left_x + 10;
-        let x150 = inner_left_x + 12;
-        assert!(
-            x150 < center_x - 4,
-            "検査画素がセンターガイド帯に入らないこと"
-        );
-        let mut img = white_page();
-        img.put_pixel(x149, baseline_y, dark149);
-        img.put_pixel(x150, baseline_y, dark150);
-        let out = erase_grid_lines(&img);
-        assert_eq!(
-            *out.get_pixel(x149, baseline_y),
-            dark149,
-            "輝度149 は手書きとして保護"
-        );
-        assert_eq!(
-            *out.get_pixel(x150, baseline_y),
-            WHITE,
-            "輝度150 は白塗り対象"
-        );
+    fn find_grid_line_x_ignores_isolated_noise_and_finds_real_vertical_line() {
+        // ごま塩ノイズ1点は縦罫線とみなさない（偽の微小回転を作らない）
+        let mut img = GrayImage::from_pixel(400, 400, image::Luma([255u8]));
+        img.put_pixel(210, 200, image::Luma([0u8]));
+        assert_eq!(find_grid_line_x(&img, 200, 200, 30), None);
+
+        // 縦に十分連なる黒（本物の罫線）は検出する
+        for y in 100..300 {
+            img.put_pixel(195, y, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&img, 200, 200, 30), Some(195));
+    }
+
+    fn gray_page(w: u32, h: u32) -> GrayImage {
+        GrayImage::from_pixel(w, h, image::Luma([255u8]))
     }
 
     #[test]
-    fn remove_cyan_score_and_brightness_thresholds() {
-        // cyan_score 境界（>=3 で除去）と輝度ゲート境界（avg>=140 で処理対象）の固定
-        let mut img = white_page();
-        // シアンサンプル領域を有効な薄シアンで塗る（sample_score = 25 >= 1.5）
-        let sx = layout::mm_to_px(layout::CYAN_SAMPLE_X).round() as u32;
-        let sy = layout::mm_to_px(layout::CYAN_SAMPLE_Y).round() as u32;
-        let ss = layout::mm_to_px(layout::CYAN_SAMPLE_SIZE).round() as u32;
-        for y in sy..sy + ss {
-            for x in sx..sx + ss {
-                img.put_pixel(x, y, Rgba([230, 255, 255, 255]));
+    fn find_grid_line_x_rejects_scattered_noise_and_short_marks() {
+        // ごま塩ノイズが複数・隣り合う列に散らばっても罫線とみなさない
+        let mut img = gray_page(400, 400);
+        for (x, y) in [(190, 198), (191, 200), (192, 202), (205, 199), (206, 201), (210, 203)] {
+            img.put_pixel(x, y, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&img, 200, 200, 30), None);
+
+        // 縦に短い線（手書きの点・短い縦線。GRID_LINE_HALF_RUN_PX の窓に対して 9 割未満）も罫線ではない
+        let mut short = gray_page(400, 400);
+        for y in 185..215 {
+            short.put_pixel(195, y, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&short, 200, 200, 30), None);
+
+        // 横線は縦罫線ではない
+        let mut horiz = gray_page(400, 400);
+        for x in 100..300 {
+            horiz.put_pixel(x, 200, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&horiz, 200, 200, 30), None);
+    }
+
+    #[test]
+    fn find_grid_line_x_run_threshold_boundary_and_noise_beside_line() {
+        // 本物の罫線に 1 割未満の欠け（かすれ）があっても検出する。窓は y±40 の 81 画素、
+        // 9 割 = 72.9 → 黒 73 画素以上で罫線
+        let mut ok = gray_page(400, 400);
+        for y in 100..=300 {
+            ok.put_pixel(195, y, image::Luma([0u8]));
+        }
+        for y in 205..213 {
+            ok.put_pixel(195, y, image::Luma([255u8])); // 8 画素欠け → 黒 73
+        }
+        assert_eq!(find_grid_line_x(&ok, 200, 200, 30), Some(195));
+
+        let mut ng = gray_page(400, 400);
+        for y in 100..=300 {
+            ng.put_pixel(195, y, image::Luma([0u8]));
+        }
+        for y in 205..214 {
+            ng.put_pixel(195, y, image::Luma([255u8])); // 9 画素欠け → 黒 72
+        }
+        assert_eq!(find_grid_line_x(&ng, 200, 200, 30), None);
+
+        // 罫線の近くに別のノイズがあっても、期待位置に近い本物の罫線を選ぶ
+        let mut mixed = gray_page(400, 400);
+        for y in 100..300 {
+            mixed.put_pixel(203, y, image::Luma([0u8]));
+        }
+        mixed.put_pixel(200, 200, image::Luma([0u8])); // 期待位置ちょうどのノイズ
+        assert_eq!(find_grid_line_x(&mixed, 200, 200, 30), Some(203));
+    }
+
+    #[test]
+    fn process_result_json_has_no_legacy_fields() {
+        // WASM へ渡す JSON のキーは、下の集合だけ（シアン・チェック欄のフィールドを持たない）。
+        // 全キーの集合で固定するので、新しいフィールドを足すときはここも意図して更新する
+        let cell = ProcessedCell {
+            row: 0,
+            col: 0,
+            char_index: Some(0),
+            is_empty: false,
+            adopted: false,
+            excluded_by_unused: true,
+            cell_index: 0,
+            image_data: vec![],
+            width: 0,
+            height: 0,
+            paths: vec![],
+            quality: cell::CellQuality::empty(),
+        };
+        let result = ProcessResult {
+            page_number: Some(1),
+            total_pages: Some(1),
+            char_selection: None,
+            qr_chars: None,
+            cells: vec![cell],
+            corrected_image: vec![],
+            corrected_width: 0,
+            corrected_height: 0,
+        };
+        let v = serde_json::to_value(&result).expect("serialize");
+        let mut top: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        top.sort();
+        assert_eq!(
+            top,
+            vec![
+                "cells",
+                "char_selection",
+                "corrected_height",
+                "corrected_image",
+                "corrected_width",
+                "page_number",
+                "qr_chars",
+                "total_pages"
+            ]
+        );
+        let c = v["cells"][0].as_object().unwrap();
+        assert_eq!(c.get("excluded_by_unused"), Some(&serde_json::json!(true)));
+        let all = v.to_string();
+        for legacy in ["cyan", "checked", "check_mark", "sample_detected"] {
+            assert!(!all.contains(legacy), "旧フィールド {legacy} が JSON に残っている");
+        }
+    }
+
+    #[test]
+    fn rendered_template_is_achromatic() {
+        // テンプレ v4 は完全モノクロ: 描画結果の全画素が R==G==B（シアン等の色が混じらない）
+        let path = std::env::temp_dir().join("mfc-test-v4-achromatic.png");
+        crate::template::generate_template(&path, true).expect("テンプレート生成");
+        let img = image::open(&path).expect("テンプレート読込").into_rgba8();
+        let _ = std::fs::remove_file(&path);
+        let chromatic = img
+            .pixels()
+            .filter(|p| !(p[0] == p[1] && p[1] == p[2]))
+            .count();
+        assert_eq!(chromatic, 0, "無彩色でない画素がある");
+    }
+
+    /// 黒の連なりの中心を返す。(v は走査線の位置、range は走査範囲、at は固定座標)
+    fn black_run_center(
+        img: &RgbaImage,
+        horizontal_scan: bool,
+        at: u32,
+        range: std::ops::Range<u32>,
+    ) -> f64 {
+        let mut first = None;
+        let mut last = 0u32;
+        for v in range {
+            let p = if horizontal_scan { img.get_pixel(v, at) } else { img.get_pixel(at, v) };
+            if p[0] < 64 {
+                first.get_or_insert(v);
+                last = v;
             }
         }
-        // 検査画素（本文領域内の任意位置）
-        img.put_pixel(1000, 1000, Rgba([200, 203, 203, 255])); // score=3, avg=202 → 除去
-        img.put_pixel(1010, 1000, Rgba([200, 202, 202, 255])); // score=2 → 残存
-        img.put_pixel(1020, 1000, Rgba([135, 143, 143, 255])); // avg=140（=境界）, score=8 → 除去
-        img.put_pixel(1030, 1000, Rgba([134, 142, 142, 255])); // avg=139 → 暗色ゲートでスキップ
+        let first = first.expect("目盛りが見つからない");
+        (first as f64 + last as f64 + 1.0) / 2.0 // 画素の外縁基準の中心
+    }
 
-        let (out, detected) = remove_cyan(&img);
-        assert!(detected, "有効なサンプルがあるので検出される");
-        assert_eq!(*out.get_pixel(1000, 1000), WHITE, "cyan_score=3 は除去");
-        assert_eq!(
-            *out.get_pixel(1010, 1000),
-            Rgba([200, 202, 202, 255]),
-            "cyan_score=2 は残存"
-        );
-        assert_eq!(
-            *out.get_pixel(1020, 1000),
-            WHITE,
-            "avg=140 は処理対象（境界含む）"
-        );
-        assert_eq!(
-            *out.get_pixel(1030, 1000),
-            Rgba([134, 142, 142, 255]),
-            "avg=139 は暗色（手書き）としてスキップ"
-        );
+    fn em_bbox(paths: &[Vec<PathCommand>]) -> (f64, f64, f64, f64) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in paths {
+            for c in p {
+                if let PathCommand::MoveTo { x, y } | PathCommand::LineTo { x, y } = c {
+                    x0 = x0.min(*x);
+                    x1 = x1.max(*x);
+                    y0 = y0.min(*y);
+                    y1 = y1.max(*y);
+                }
+            }
+        }
+        (x0, y0, x1, y1)
     }
 
     #[test]
-    fn remove_cyan_skips_all_when_sample_score_below_threshold() {
-        // sample_score < 1.5（シアンサンプルが白 = モノクロ印刷相当）なら
-        // 画像中に強いシアンがあっても全スキップし、検出フラグ false を返す
-        let mut img = white_page();
-        let strong_cyan = Rgba([180, 255, 255, 255]); // score=75
-        img.put_pixel(1000, 1000, strong_cyan);
-        let (out, detected) = remove_cyan(&img);
-        assert!(!detected, "サンプル未検出フラグが返るべき");
-        assert_eq!(
-            *out.get_pixel(1000, 1000),
-            strong_cyan,
-            "全スキップで残存すべき"
-        );
-    }
-
-    #[test]
-    fn layout_defense_alone_erases_guides_and_keeps_cells_empty() {
-        // ネイティブ統合テスト（#111 QA）: シアンサンプルを白潰しした合成テンプレート
-        // （= L1 色ベース除去が無効化された状況）でも、L2 erase_grid_lines だけで
-        // 内枠・ガイド線が消え、全マスが空のまま判定されること
-        let path = std::env::temp_dir().join("mfc-test-l2-defense-template.png");
+    fn ticks_on_rendered_template_map_to_em_baseline_and_center() {
+        // 実 DPI・実テンプレ描画で、目盛りの高さに乗せた字が y=0、センター目盛りの位置が x=500 に写る。
+        // 目盛りの位置は描画済み画像から実測する（template.rs と vectorizer.rs の定数が食い違うと落ちる）
+        let path = std::env::temp_dir().join("mfc-test-v4-ticks.png");
         crate::template::generate_template(&path, false).expect("テンプレート生成");
         let mut img = image::open(&path).expect("テンプレート読込").into_rgba8();
         let _ = std::fs::remove_file(&path);
 
-        // シアンサンプル領域を白潰し（モノクロ印刷でシアン成分が失われた状況の代理）
-        let sx = layout::mm_to_px(layout::CYAN_SAMPLE_X).round() as u32;
-        let sy = layout::mm_to_px(layout::CYAN_SAMPLE_Y).round() as u32;
-        let ss = layout::mm_to_px(layout::CYAN_SAMPLE_SIZE).round() as u32;
-        for y in sy..sy + ss {
-            for x in sx..sx + ss {
-                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let half = layout::FRAME_LINE_WIDTH / 2.0;
+        let frame_left = layout::mm_to_px(mm_x - half).round() as u32;
+        let frame_top = layout::mm_to_px(mm_y - half).round() as u32;
+        let frame_bottom = layout::mm_to_px(mm_y + layout::CELL_SIZE + half).round() as u32;
+        let frame_right = layout::mm_to_px(mm_x + layout::CELL_SIZE + half).round() as u32;
+
+        // ベースライン目盛り: 枠の左外 2px の列を縦に走査して黒の連なりを探す
+        let baseline_y = black_run_center(&img, false, frame_left - 3, frame_top + 20..frame_bottom - 3);
+        // センター目盛り: 枠の上外 2px の行を横に走査
+        let center_x = black_run_center(&img, true, frame_top - 3, frame_left + 20..frame_right - 20);
+
+        // 目盛りの高さ・位置に乗せた矩形（英字の x-height 相当・幅 80px）を描く
+        let (crop_x, crop_y) = (
+            layout::mm_to_px(mm_x + layout::CELL_CROP_MARGIN).round() as u32,
+            layout::mm_to_px(mm_y + layout::CELL_CROP_MARGIN).round() as u32,
+        );
+        let bottom = baseline_y.round() as u32;
+        let cx = center_x.round() as u32;
+        for y in bottom - 90..bottom {
+            for x in cx - 40..cx + 40 {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
             }
         }
+        assert!(crop_x < cx && crop_y < bottom);
 
-        let (after_cyan, detected) = remove_cyan(&img);
-        assert!(!detected, "サンプル白潰しで L1 は無効化されるはず");
-        let normalized = normalize_paper_white(&after_cyan);
-        let erased = erase_grid_lines(&normalized);
+        let raw = cell::extract_cell_image_raw(&img, 0, 0, 0);
+        let (binary, _q) = vectorizer::binarize_with_quality(&raw);
+        let paths = vectorizer::vectorize_binary(&binary, raw.width(), raw.height());
+        assert!(!paths.is_empty());
+        let (min_x, min_y, max_x, _max_y) = em_bbox(&paths);
+        assert!(min_y.abs() <= 8.0, "ベースライン目盛りに乗せた字の下端が y=0 に写らない: {min_y}");
+        let mid_x = (min_x + max_x) / 2.0;
+        assert!((mid_x - 500.0).abs() <= 8.0, "センター目盛りの位置が x=500 に写らない: {mid_x}");
+    }
 
-        // ガイド線の公称位置が白化されている（セル(0,0,I0) の帯回避セグメントで確認）
-        let (baseline_y, center_x, inner_left_x, inner_top_y) = cell_guide_coords();
-        for x in (inner_left_x + 8)..(center_x - 8) {
-            assert_eq!(
-                *erased.get_pixel(x, baseline_y),
-                WHITE,
-                "ベースラインガイド x={x} が L2 で消えるべき"
-            );
-        }
-        for y in (inner_top_y + 8)..(baseline_y - 8) {
-            assert_eq!(
-                *erased.get_pixel(center_x, y),
-                WHITE,
-                "センターガイド y={y} が L2 で消えるべき"
-            );
-        }
+    #[test]
+    fn erase_grid_lines_luminance_boundary_at_150() {
+        // 枠線の帯を跨ぐストローク保護の ±1 境界: 輝度149 は保護、150 ちょうどは塗られる
+        // （is_overpaintable: lum >= 150*1000 なら塗ってよい）
+        let (top_y, left_x, _) = frame_coords();
+        let dark149 = Rgba([149, 149, 149, 255]); // lum 149,000 < 150,000 → 保護
+        let dark150 = Rgba([150, 150, 150, 255]); // lum 150,000 >= 150,000 → 塗られる
+        let x149 = left_x + 20;
+        let x150 = left_x + 24;
+        let mut img = white_page();
+        img.put_pixel(x149, top_y, dark149);
+        img.put_pixel(x150, top_y, dark150);
+        let out = erase_grid_lines(&img);
+        assert_eq!(*out.get_pixel(x149, top_y), dark149, "輝度149 は手書きとして保護");
+        assert_eq!(*out.get_pixel(x150, top_y), WHITE, "輝度150 は白塗り対象");
+    }
 
-        // 全47文字 × 2マスが空のまま（ガイド線・内枠がインクとして誤検出されない）
+    #[test]
+    fn blank_v4_template_has_no_ink_and_no_unused_marks() {
+        // ネイティブ統合テスト: 空の v4 テンプレートを erase → 判定すると、
+        // 全47文字 × 2マスが「字なし・使わない欄は空」のまま（枠・目盛りがインクや
+        // 書き込みとして誤検出されない）
+        let path = std::env::temp_dir().join("mfc-test-v4-blank-template.png");
+        crate::template::generate_template(&path, false).expect("テンプレート生成");
+        let img = image::open(&path).expect("テンプレート読込").into_rgba8();
+        let _ = std::fs::remove_file(&path);
+
+        let erased = erase_grid_lines(&img);
         let results = cell::extract_and_judge_in_memory(&erased).expect("セル判定");
+        assert_eq!(results.len(), layout::CHARS_PER_PAGE);
         for cr in &results {
+            assert!(cr.adopted.is_empty() && cr.excluded.is_empty());
             for slot in &cr.slots {
                 assert!(
                     slot.is_empty,
-                    "R{:02}C{:02}_I{} が非空判定（black={:.2}%）: ガイド/枠がインク扱いされている",
+                    "R{:02}C{:02}_I{} が非空判定（black={:.2}%）: 枠・目盛りがインク扱いされている",
                     cr.row,
                     cr.col,
                     slot.cell_index,
                     slot.black_ratio * 100.0
                 );
+                assert!(
+                    !slot.unused_mark,
+                    "R{:02}C{:02}_I{} の「使わない」欄が書き込み判定（{:.2}%）",
+                    cr.row,
+                    cr.col,
+                    slot.cell_index,
+                    slot.unused_ratio * 100.0
+                );
             }
+        }
+    }
+
+    #[test]
+    fn dummy_glyph_template_follows_adoption_table() {
+        // ダミー文字つきテンプレート（template.rs draw_dummy_glyphs）の判定が採用ルール表に従う
+        let path = std::env::temp_dir().join("mfc-test-v4-glyph-template.png");
+        crate::template::generate_template(&path, true).expect("テンプレート生成");
+        let img = image::open(&path).expect("テンプレート読込").into_rgba8();
+        let _ = std::fs::remove_file(&path);
+
+        let erased = erase_grid_lines(&img);
+        let results = cell::extract_and_judge_in_memory(&erased).expect("セル判定");
+        let find = |row: usize, col: usize| {
+            results
+                .iter()
+                .find(|c| c.row == row && c.col == col)
+                .expect("セル")
+        };
+
+        // (row, col, 期待する採用, 期待する除外)
+        let expected: &[(usize, usize, Vec<usize>, Vec<usize>)] = &[
+            (0, 0, vec![1], vec![]),     // 候補2つ → 右
+            (0, 1, vec![0], vec![1]),    // 右だけ「使わない」 → 左
+            (0, 2, vec![], vec![0, 1]),  // 両方「使わない」 → 採用なし
+            (1, 0, vec![0], vec![]),     // 片方だけ記入
+            (1, 1, vec![1], vec![0]),    // 左だけ「使わない」 → 右
+            (1, 2, vec![], vec![]),      // 両方空
+            (2, 0, vec![], vec![]),      // 字なし + 欄に書き込み → 候補なし
+        ];
+        for (row, col, adopted, excluded) in expected {
+            let cr = find(*row, *col);
+            assert_eq!(&cr.adopted, adopted, "R{row:02}C{col:02} の採用: {}", cr.adoption_reason);
+            assert_eq!(&cr.excluded, excluded, "R{row:02}C{col:02} の除外");
         }
     }
 }

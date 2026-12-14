@@ -37,8 +37,29 @@ export interface ProcessCallbacks {
   onGlyphStatus?: (status: GlyphStatus) => void;
 }
 
+/**
+ * 「使わない」印で除外された字（字はあるが「使わない」欄に書き込みがある）。
+ * 黙って欠字にせず、レビュー画面で一覧して戻せるように、グリフごと保持する。
+ * 1文字につき1件（両方のマスが除外された場合は右＝後書きのマス）。
+ */
+export interface UnusedExcludedGlyph {
+  char: string;
+  unicode: number;
+  pageIndex: number;
+  row: number;
+  col: number;
+  /** 除外されたマス（0=左, 1=右） */
+  cellIndex: number;
+  /** プレビュー用 Data URL */
+  cellImageDataUrl?: string;
+  /** 戻したときにフォントへ入れるグリフ（ベースグリフ名・unicode 付き） */
+  glyph: VectorGlyph;
+}
+
 export interface ProcessResult {
   glyphs: VectorGlyph[];
+  /** 「使わない」印で除外した字の一覧（レビュー画面で表示し、戻せる） */
+  unusedExcluded: UnusedExcludedGlyph[];
 }
 
 /**
@@ -166,6 +187,8 @@ export async function processImages(
   // ベースグリフは Map で後勝ち上書き、alt-variant は別配列に積んで関数末尾で結合する。
   const baseGlyphs = new Map<number, VectorGlyph>();
   const altGlyphs: VectorGlyph[] = [];
+  // 「使わない」印で除外した字（unicode ごとに後勝ち）
+  const unusedExcluded = new Map<number, UnusedExcludedGlyph>();
 
   // ZIP展開 + 画像ファイル収集
   let imageFiles: File[] = [];
@@ -189,7 +212,7 @@ export async function processImages(
 
   if (imageFiles.length === 0) {
     callbacks.onMessage({ type: 'error', text: '画像ファイルが見つかりませんでした。' });
-    return { glyphs: [] };
+    return { glyphs: [], unusedExcluded: [] };
   }
 
   callbacks.onPageStart(0, imageFiles.length);
@@ -218,22 +241,6 @@ export async function processImages(
       'perspective',
       `file="${fileName}" ok corrected=${wasmResult.corrected_width}x${wasmResult.corrected_height}`,
     );
-
-    // シアンサンプル未検出の警告昇格（#111 QA）。
-    // モノクロ印刷では内枠・ガイド線が薄グレーで印字され、色ベースのシアン除去（主防御）と
-    // erase_grid_lines の輝度保護（第2防御）が同時に無力化しうる。実質的な検知器はここだけ。
-    // undefined は stale wasm（旧ビルド）なので警告しない（=== false のみ）
-    if (wasmResult.cyan_sample_detected === false) {
-      scanLog(
-        'cyan',
-        `file="${fileName}" シアンサンプル未検出 — シアン除去をスキップ（モノクロ印刷の可能性）`,
-        'warn',
-      );
-      callbacks.onMessage({
-        type: 'warning',
-        text: `画像 ${fi + 1}: シアンの罫線を検出できませんでした。テンプレートがカラー印刷されているか確認してください（モノクロ印刷では枠線・ガイド線が文字に混入することがあります）。`,
-      });
-    }
 
     const pageNumber = wasmResult.page_number;
     if (!pageNumber) {
@@ -299,6 +306,7 @@ export async function processImages(
     const totalCells = wasmResult.cells.length;
     const adoptedCellCount = wasmResult.cells.filter((c) => c.adopted).length;
     const emptyCellCount = wasmResult.cells.filter((c) => c.is_empty).length;
+    const excludedCellCount = wasmResult.cells.filter((c) => c.excluded_by_unused).length;
     // 品質ゲート（#110）で要確認になった採用セル数。採用されていないセルの
     // 残渣除去はグリフに影響しないため、採用セルだけを数える
     const reviewCellCount = wasmResult.cells.filter(
@@ -306,7 +314,7 @@ export async function processImages(
     ).length;
     scanLog(
       'cells',
-      `page=${pageNumber} ok cells=${totalCells} adopted=${adoptedCellCount} empty=${emptyCellCount} review=${reviewCellCount}`,
+      `page=${pageNumber} ok cells=${totalCells} adopted=${adoptedCellCount} unused=${excludedCellCount} empty=${emptyCellCount} review=${reviewCellCount}`,
     );
 
     let pageGlyphCount = 0;
@@ -322,6 +330,40 @@ export async function processImages(
 
       // 採用されたセルを抽出
       const adoptedCells = cells.filter((c) => c.adopted);
+
+      // 「使わない」印で除外されたセル（戻せるよう、パスがあるものだけ一覧に残す）。
+      // 後のページで同じ字が採用されたら、前のページの除外は古い情報なので消す（後勝ち）
+      if (adoptedCells.length > 0) unusedExcluded.delete(unicode);
+      const excludedCells = cells.filter(
+        (c) => c.excluded_by_unused && c.paths && c.paths.length > 0,
+      );
+      // 一覧に載せるのは「採用された候補が1つもない字」（＝実際にフォントから欠ける字）だけ。
+      // 左のマスが採用され右のマスだけ「使わない」の字は採用済みなので載せない
+      // （戻すと採用済みの左のグリフを右に差し替えてしまうため）。別ページで採用済みの字も同様
+      if (excludedCells.length > 0 && adoptedCells.length === 0 && !baseGlyphs.has(unicode)) {
+        const ec = excludedCells[excludedCells.length - 1]; // 両方除外なら右（後書き）
+        let ecUrl: string | undefined;
+        try {
+          ecUrl = pathsToSvgDataUrl(ec.paths);
+        } catch {
+          /* non-browser environment */
+        }
+        unusedExcluded.set(unicode, {
+          char,
+          unicode,
+          pageIndex: pageNumber,
+          row: ec.row,
+          col: ec.col,
+          cellIndex: ec.cell_index,
+          cellImageDataUrl: ecUrl,
+          glyph: {
+            name: `uni${unicode.toString(16).toUpperCase().padStart(4, '0')}`,
+            unicode,
+            paths: ec.paths,
+            advanceWidth: 1000,
+          },
+        });
+      }
 
       if (adoptedCells.length === 0) {
         callbacks.onGlyphStatus?.({
@@ -418,5 +460,8 @@ export async function processImages(
   }
 
   scanLog('font-input', `ok base=${baseGlyphs.size} alt=${altGlyphs.length}`);
-  return { glyphs: [...baseGlyphs.values(), ...altGlyphs] };
+  return {
+    glyphs: [...baseGlyphs.values(), ...altGlyphs],
+    unusedExcluded: [...unusedExcluded.values()],
+  };
 }
