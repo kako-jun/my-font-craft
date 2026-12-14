@@ -211,9 +211,6 @@ test.describe('「使わない」印の除外一覧と復元 (#142)', () => {
         const note = page.locator('.unused-note');
         await expect(note).toHaveCount(1);
         await expect(note).toHaveText('すでにフォントにある字は、戻すとこの字に置き換わります。');
-        await page.screenshot({
-          path: path.join('/tmp/claude-1001/s/509663414693/scratchpad', 'merge-note.png'),
-        });
       });
     } finally {
       if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);

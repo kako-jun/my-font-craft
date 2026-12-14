@@ -48,12 +48,15 @@ export default function Upload(props: Props) {
     computeMissingChars(glyphStatuses(), excludedChars(), unusedExcluded()),
   );
 
+  /** その字を戻すと、フォントにすでにある字を置き換えるか */
+  function replacesExistingGlyph(item: UnusedExcludedGlyph): boolean {
+    return glyphStatuses().some((g) => g.unicode === item.unicode && g.status !== 'empty');
+  }
+
   /** 「使わない」印で除外した字を戻す: その字のグリフとしてフォントに入れる */
   function restoreUnused(item: UnusedExcludedGlyph) {
     const prevResult = scanResult();
-    const replacesExisting = glyphStatuses().some(
-      (g) => g.unicode === item.unicode && g.status !== 'empty',
-    );
+    const replacesExisting = replacesExistingGlyph(item);
     const restored = restoreUnusedExcluded(
       glyphStatuses(),
       prevResult ? prevResult.glyphs : [],
@@ -124,9 +127,7 @@ export default function Upload(props: Props) {
 
   // 除外一覧のうち、戻すとフォントにある字（読み込んだ既存フォント等）を置き換える字があるか
   const unusedReplacesExisting = createMemo(() =>
-    unusedExcluded().some((item) =>
-      glyphStatuses().some((g) => g.unicode === item.unicode && g.status !== 'empty'),
-    ),
+    unusedExcluded().some(replacesExistingGlyph),
   );
 
   function addMessage(msg: ProcessMessage) {
@@ -590,7 +591,7 @@ export default function Upload(props: Props) {
               <Show when={unusedReplacesExisting()}>
                 {' '}
                 <span class="unused-note">
-                  すでにフォントにある字は、戻すとこの字に置き換わります。
+                  すでにフォントにある字は、戻すとこの字に<span class="unused-note__nowrap">置き換わります。</span>
                 </span>
               </Show>
             </p>
