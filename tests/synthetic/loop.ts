@@ -3,13 +3,14 @@
  *
  * 合成ページ（#141 の生成器・段階 A→D）→ アプリと同じ経路で TTF 生成 → 機械指標 → 画像 → 表。
  *
- *   npm run loop [-- --only <ケース名の部分一致>] [-- --seeds 0x141,0x142] [-- --holdout] [-- --full]
+ *   npm run loop [-- --only <ケース名の部分一致>] [-- --seeds 0x141,0x142] [-- --holdout] [-- --full] [-- --ablate tps,wb]
  *
  * - 既定は「直す側が見るシード」（seeds.ts の DEV_SEEDS）。`--holdout` は取り置きシードで実行する
  *   （合否を決めるときだけ使う。直す側は取り置きの画像を見て直さない）。
  * - `--full` は劣化の強さ 2（実写の範囲を超える強さ）も含める。
  * - 出力: tests/fixtures/loop-out/<dev|holdout>/（.gitignore 対象。画像・TTF はコミットしない）
  *   <ケース>.png（文章・全字一覧の画像）、<ケース>.ttf、report.md、report.json
+ * - `--ablate <段名,段名>` は処理段を無効にして測る（アブレーション #144。feature ablate の WASM が要る。出力は loop-out/<dev|holdout>-ablate-<段名>/）。
  * 終了コードは常に 0（落ちる段を出すのが目的。合否は表で読む）。
  */
 
@@ -28,7 +29,7 @@ import {
   type SpecimenFont,
 } from '../../src/lib/render/specimen';
 import { buildLadder } from './cases';
-import { measureCase, verdict, type PageMetrics } from './measure';
+import { measureCase, setDisabledStages, verdict, type PageMetrics } from './measure';
 import { runAppRoute } from './pipeline';
 import { cellCrop, pageChars, renderCase, type RenderedCase } from './render';
 import { DEV_SEEDS, holdoutSeeds } from './seeds';
@@ -74,6 +75,8 @@ function parseArgs(argv: string[]) {
       .map((s) => Number(s.trim())),
     holdout: argv.includes('--holdout'),
     full: argv.includes('--full'),
+    ablate: get('--ablate'),
+    tag: get('--tag'),
   };
 }
 
@@ -277,8 +280,12 @@ export function renderReport(rows: LoopRow[], label: string): string {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const seeds = args.holdout ? holdoutSeeds() : (args.seeds ?? DEV_SEEDS);
-  const label = args.holdout ? 'holdout' : 'dev';
+  const baseLabel = args.holdout ? 'holdout' : 'dev';
+  // 段を無効にした実行は別ディレクトリに出す（既定の dev/holdout を上書きしない）
+  const tag = args.tag ?? (args.ablate ? `ablate-${args.ablate.replace(/,/g, '+')}` : undefined);
+  const label = tag ? `${baseLabel}-${tag}` : baseLabel;
   const outDir = path.join(OUT_ROOT, label);
+  await setDisabledStages(args.ablate ?? '');
   const reference = opentype.parse(
     fs.readFileSync(REFERENCE_FONT).buffer.slice(0) as ArrayBuffer,
   ) as SpecimenFont;

@@ -262,6 +262,9 @@ fn intersect(h: &Line, v: &Line) -> (f64, f64) {
 /// 見つからない辺は、反対側の辺のずれ・傾きで補い、両側とも無ければ公称位置とする
 pub fn locate(img: &RgbaImage, row: usize, col: usize, cell_index: usize) -> CellFrame {
     let nominal = CellFrame::nominal(row, col, cell_index);
+    if crate::ablate::off("frame_snap") {
+        return nominal;
+    }
     let x0 = nominal.nom_x;
     let y0 = nominal.nom_y;
     let x1 = x0 + nominal.cell_px;

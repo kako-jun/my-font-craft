@@ -442,18 +442,20 @@ fn measure_inner_black_ratio(img: &RgbaImage, margin_ratio: f64) -> f64 {
 
     // 画像全体でSauvola二値化（局所的な閾値を正しく計算するため）
     let gray = rgba_to_gray(img);
-    let gray = if detect_moire(&gray, w, h) {
+    let gray = if !crate::ablate::off("moire") && detect_moire(&gray, w, h) {
         median_filter_3x3(&gray, w, h)
     } else {
         gray
     };
-    let gray = apply_clahe(&gray, w, h);
+    let gray = if crate::ablate::off("clahe") { gray } else { apply_clahe(&gray, w, h) };
     let binary = binarize_hybrid(&gray, w, h);
-    let mut binary = morphological_open_close(&binary, w, h);
+    let mut binary = if crate::ablate::off("open_close") { binary } else { morphological_open_close(&binary, w, h) };
     // 孤立スペック除去: モルフォロジを生き残った小さな黒ブロブ（シアン残骸・点ノイズ）を消す。
     // これがないと数px角の残骸が複数あるだけで空欄セルが「非空」と誤判定され、空欄を黒グリフ化しうる。
     // 手書きストロークは連結成分が大きいので MIN_SPECK_AREA 程度では消えない（薄い細線でも面積は十分大きい）。
-    remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
+    if !crate::ablate::off("speck") {
+        remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
+    }
 
     // 内側領域のみカウント
     let mut black_count = 0u32;

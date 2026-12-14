@@ -44,6 +44,8 @@ interface WasmResult {
 interface MfcModule {
   initSync: (opts: { module: Uint8Array }) => unknown;
   process_image: (bytes: Uint8Array) => unknown;
+  /** feature `ablate` のビルドだけにある（#144） */
+  set_disabled_stages?: (list: string) => void;
 }
 
 export function wasmAvailable(): boolean {
@@ -55,6 +57,22 @@ let mod: MfcModule | null = null;
 /** アプリと同じ WASM を Node で初期化する（以後、src/lib/wasm/loader.ts の initWasm は初期化済みとして素通りする） */
 export async function initWasmForNode(): Promise<void> {
   await loadWasm();
+}
+
+/**
+ * アブレーション用: カンマ区切りの段名で処理段を無効にする（#144）。
+ * feature `ablate` を付けてビルドした WASM でだけ有効。本番ビルドで空でない指定をしたら止める
+ *（黙って無視すると「無効にしたつもり」の測定になる）。
+ */
+export async function setDisabledStages(list: string): Promise<void> {
+  const m = await loadWasm();
+  if (m.set_disabled_stages) {
+    m.set_disabled_stages(list);
+  } else if (list.trim() !== '') {
+    throw new Error(
+      'この WASM は feature ablate なしのビルド。`wasm-pack build --target web --out-dir ../src/wasm -- --features ablate` で作り直してください',
+    );
+  }
 }
 
 async function loadWasm(): Promise<MfcModule> {

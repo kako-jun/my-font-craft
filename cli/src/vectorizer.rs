@@ -730,11 +730,11 @@ pub fn binarize_with_quality(img: &RgbaImage) -> (Vec<u8>, CellQuality) {
         return (Vec::new(), CellQuality::empty());
     }
     let gray = rgba_to_gray_pub(img);
-    let gray = apply_clahe_pub(&gray, w, h);
+    let gray = if crate::ablate::off("clahe") { gray } else { apply_clahe_pub(&gray, w, h) };
     let binary = binarize_hybrid_pub(&gray, w, h);
-    let mut binary = morphological_open_close(&binary, w, h);
-    let quality = apply_cell_quality_gate(&mut binary, w, h);
-    let binary = compensate_ink_bleed(&binary, w, h);
+    let mut binary = if crate::ablate::off("open_close") { binary } else { morphological_open_close(&binary, w, h) };
+    let quality = if crate::ablate::off("quality_gate") { CellQuality::empty() } else { apply_cell_quality_gate(&mut binary, w, h) };
+    let binary = if crate::ablate::off("ink_bleed") { binary } else { compensate_ink_bleed(&binary, w, h) };
     (binary, quality)
 }
 
