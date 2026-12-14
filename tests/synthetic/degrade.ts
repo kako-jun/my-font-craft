@@ -78,7 +78,19 @@ export const DEGRADE_PARAMS = {
     { count: 1500, radiusMax: 1.5 },
     { count: 4000, radiusMax: 2.2 },
   ],
+  /**
+   * 紙の配置（#157）。木目背景の上で、紙を面内で回す／枠いっぱいに写さない。
+   * rot*: marker-compare.ts の R10/R20/R30 と同じ（縮小 0.72・余白 450）。小さく写し、30° でも紙の四隅が枠に収まる。
+   * small-paper: 紙が枠の約 75〜80%（幅 0.73・高さ 0.79）で、12° 回す（5〜8° は現行でも通る。12° で TopLeft 棄却）。
+   */
+  rot10: [{ trapezoid: 0.03, rotateDeg: 10, scale: 0.72, padding: 450 }],
+  rot20: [{ trapezoid: 0.03, rotateDeg: 20, scale: 0.72, padding: 450 }],
+  rot30: [{ trapezoid: 0.03, rotateDeg: 30, scale: 0.72, padding: 450 }],
+  'small-paper': [{ trapezoid: 0.04, rotateDeg: 12, scale: 0.95, padding: 360 }],
 } as const;
+
+/** 紙の配置を変える劣化（木目背景の上に置く）。ほかの幾何劣化より優先して適用する */
+export const PLACEMENT_IDS = ['rot10', 'rot20', 'rot30', 'small-paper'] as const;
 
 function sev(s: Severity): 0 | 1 {
   return (s - 1) as 0 | 1;
@@ -355,7 +367,18 @@ export async function applyDegrades(
   const pe = find('perspective');
   const ts = find('tilt-shadow');
   const wo = find('wood');
-  if (wo) {
+  const pl = PLACEMENT_IDS.map((id) => find(id)).find((d) => d !== undefined);
+  if (pl) {
+    const p = DEGRADE_PARAMS[pl.id as (typeof PLACEMENT_IDS)[number]][0];
+    bytes = await distortPng(bytes, {
+      rotateDeg: p.rotateDeg * sign,
+      trapezoid: p.trapezoid,
+      scale: p.scale,
+      padding: p.padding,
+      background: [96, 96, 96],
+      backgroundTexture: (ow, oh) => generateWoodTexture(ow, oh, 0x0132 + (seed & 0xff)),
+    });
+  } else if (wo) {
     const p = DEGRADE_PARAMS.wood[sev(wo.severity)];
     bytes = await distortPng(bytes, {
       ...distortOpts(p.trapezoid, p.rotateDeg, p.padding, sign),

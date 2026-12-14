@@ -101,6 +101,13 @@ export function buildLadder(): LadderStage[] {
     stage: '6. D インク違い×実写風の劣化（傾き・色むら・彩度低下・JPEG）',
     cases: INK_IDS.map((ink) => mk(`DX-${ink}`, 'hand', ink, PHOTO_LIKE)),
   });
+  // 末尾に追加（#157）。既存の段・ケース ID・順序は変えない。紙の配置（回転・枠いっぱいに写らない）
+  stages.push({
+    stage: '7. R 紙の配置（面内の回転・紙が枠いっぱいに写らない・木目背景）',
+    cases: (['rot10', 'rot20', 'rot30', 'small-paper'] as const).map((id) =>
+      mk(`R-${id}`, 'print', 'black-pen', [{ id, severity: 1 }]),
+    ),
+  });
   return stages;
 }
 
