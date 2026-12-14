@@ -27,7 +27,7 @@ import QRCode from 'qrcode';
 // でサブセット（96KB）。ファイルが無い場合は registerFont が throw するため、
 // 環境フォントへのサイレントフォールバックは起きない。
 const FIXTURES_DIR = path.dirname(fileURLToPath(import.meta.url));
-const FIXTURE_FONT_FAMILY = 'MockScanNotoSansJP';
+export const FIXTURE_FONT_FAMILY = 'MockScanNotoSansJP';
 registerFont(path.join(FIXTURES_DIR, 'fonts', 'NotoSansJP-MockScan.otf'), {
   family: FIXTURE_FONT_FAMILY,
 });
@@ -262,7 +262,27 @@ function drawUnusedMark(ctx: CanvasRenderingContext2D, posX: number, posY: numbe
   ctx.restore();
 }
 
-async function generatePage(
+/**
+ * ページ描画のフック（合成テストデータ生成器 #141 用）。
+ * 既定の描画（黒の活字・×印）を差し替えたいときだけ渡す。枠・QR・マーカーは常に描かれる。
+ */
+export interface PageHooks {
+  /** 1つ目のマス（字を書くマス）の字を描く。渡すと既定のグリフ描画の代わりに呼ばれる */
+  drawGlyph?: (
+    ctx: CanvasRenderingContext2D,
+    info: { pageIdx: number; charIdx: number; char: string; posX: number; posY: number },
+  ) => void;
+  /** 各マスの「使わない」欄への書き込み（両マスで呼ばれる。既定の×印とは独立に呼ばれる） */
+  drawUnused?: (
+    ctx: CanvasRenderingContext2D,
+    info: { pageIdx: number; charIdx: number; cellIdx: number; posX: number; posY: number },
+  ) => void;
+}
+
+/** 描画解像度（300dpi）でのキャンバス寸法。合成生成器が同じ座標系を使うために公開する */
+export const PAGE_CANVAS = { width: canvasW, height: canvasH, mmToPx: px };
+
+export async function generatePage(
   pageIdx: number,
   chars: string[],
   residueCharIndices?: Set<number>,
@@ -271,6 +291,7 @@ async function generatePage(
   glyphJitterSeed?: number,
   skipCornerMarkers?: boolean,
   unusedMarks?: UnusedMarks,
+  hooks?: PageHooks,
 ): Promise<Buffer> {
   const canvas = createCanvas(canvasW, canvasH);
   const ctx = canvas.getContext('2d');
@@ -369,6 +390,7 @@ async function generatePage(
         if (marks?.has(charIdx)) {
           drawUnusedMark(ctx, pos.x, pos.y);
         }
+        hooks?.drawUnused?.(ctx, { pageIdx, charIdx, cellIdx, posX: pos.x, posY: pos.y });
 
         // 英数字用の目盛り（黒枠の外側。テンプレートPDF generator.ts と同じ位置）
         const frameHalf = FRAME_LINE_WIDTH / 2;
@@ -391,7 +413,9 @@ async function generatePage(
           // 手書きの句読点はフォントより相対的に大きく書かれるのが実態なので、
           // 1.0em で描いて閾値境界から離す（#111 metrics ページで使用）
           const drawEmptyReview = emptyReviewCharIndices?.has(charIdx) ?? false;
-          if (drawEmptyReview) {
+          if (hooks?.drawGlyph) {
+            hooks.drawGlyph(ctx, { pageIdx, charIdx, char, posX: pos.x, posY: pos.y });
+          } else if (drawEmptyReview) {
             // グリフの代わりに、採用されるがゲートで全除去される細線だけを描く（#112/#108）
             drawCellEmptyReviewStroke(ctx, pos.x, pos.y);
           } else {
