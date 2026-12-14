@@ -39,7 +39,7 @@ test.describe('フルフロー: テンプレート→スキャン→フォント
 
     // PDFダウンロード
     const downloadPromise = page.waitForEvent('download');
-    await page.click('text=PDFをダウンロード');
+    await page.getByRole('button', { name: 'PDFをダウンロード' }).click();
     const download = await downloadPromise;
 
     expect(download.suggestedFilename()).toBe('MyFontCraft-template.pdf');
