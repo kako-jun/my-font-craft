@@ -479,9 +479,8 @@ fn measure_inner_black_ratio(img: &RgbaImage, margin_ratio: f64) -> f64 {
 // ── セル品質ゲート（#110: 連結成分分析による枠残渣の決定論的除去） ──
 
 /// 品質ゲートの境界帯の幅（px）。
-/// モルフォロジ Closing の最終 Erosion は「画像外=白」扱いのため、二値化後の
-/// 最外周1pxは常に白になる。境界から侵入した枠・罫線残渣は必ず2px目以降に
-/// 残るので、帯を2pxにして「境界接触」を判定する。
+/// 境界から侵入した枠・罫線残渣は、補間（枠への吸着 crop の双線形補間）で最外周1pxが
+/// 薄れても2px目まで残るので、帯を2pxにして「境界接触」を判定する。
 const GATE_BORDER_BAND: u32 = 2;
 
 /// 境界接触成分を「はみ出した手書きストローク」とみなして保護する面積比の下限。
@@ -511,7 +510,6 @@ pub struct CellQuality {
     /// ゲート通過後に残った黒連結成分の数
     pub kept_components: usize,
     /// ゲート通過後のインク率（黒画素 / セル全画素）。
-    /// ゲートはインクブリード補正（1px erosion）より前に走るため、これは補正**前**の計測値
     pub ink_ratio: f64,
     /// 要確認フラグ。真なら review UI で「要確認」として見せる（黙って空に倒さない）
     pub needs_review: bool,
@@ -660,8 +658,6 @@ pub fn apply_cell_quality_gate(binary: &mut [u8], w: u32, h: u32) -> CellQuality
         removed_components,
         removed_area_ratio,
         kept_components,
-        // 注意: ゲートはインクブリード補正（1px erosion）より前に走るため、
-        // ink_ratio は補正前の計測値（最終グリフのインク率より少し大きめに出る）
         ink_ratio: kept_area as f64 / total,
         needs_review,
     }
@@ -993,72 +989,6 @@ fn rect_sum(integral: &[i64], w: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> i64
     br + tl - top - left
 }
 
-// ── モルフォロジカル処理 ──
-
-/// 3×3カーネルのErosion（収縮）: 近傍に白(255)があれば白にする
-/// 黒領域を収縮させ、孤立黒ノイズを除去する
-fn morphological_erode(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let n = (w * h) as usize;
-    if n == 0 {
-        return vec![];
-    }
-    let mut out = vec![0u8; n];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let mut has_white = false;
-            'kernel: for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let nx = x + dx;
-                    let ny = y + dy;
-                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                        // 画像外は白とみなす
-                        has_white = true;
-                        break 'kernel;
-                    }
-                    if binary[(ny as u32 * w + nx as u32) as usize] == 255 {
-                        has_white = true;
-                        break 'kernel;
-                    }
-                }
-            }
-            let idx = (y as u32 * w + x as u32) as usize;
-            out[idx] = if has_white { 255 } else { 0 };
-        }
-    }
-    out
-}
-
-/// 3×3カーネルのDilation（膨張）: 近傍に黒(0)があれば黒にする
-/// 黒領域を膨張させ、孤立白ノイズを埋める
-fn morphological_dilate(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let n = (w * h) as usize;
-    if n == 0 {
-        return vec![];
-    }
-    let mut out = vec![255u8; n];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let mut has_black = false;
-            'kernel: for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let nx = x + dx;
-                    let ny = y + dy;
-                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                        continue;
-                    }
-                    if binary[(ny as u32 * w + nx as u32) as usize] == 0 {
-                        has_black = true;
-                        break 'kernel;
-                    }
-                }
-            }
-            let idx = (y as u32 * w + x as u32) as usize;
-            out[idx] = if has_black { 0 } else { 255 };
-        }
-    }
-    out
-}
-
 // ── vectorizer モジュール向けの公開再エクスポート ──
 // cell.rs の内部ヘルパは pub(crate) だが、vectorizer から同一パイプラインで
 // 呼びたいので薄いラッパを用意する。
@@ -1071,26 +1001,6 @@ pub(crate) fn apply_clahe_pub(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
 /// #136: セル二値化経路（vectorizer::binarize_with_quality）向けのハイブリッド二値化。
 pub(crate) fn binarize_hybrid_pub(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
     binarize_hybrid(gray, w, h)
-}
-
-/// インクブリード補正（#57）: 印刷+スキャンでストロークが肥大した分を 1px erosion で戻す。
-///
-/// バリデーション前提: 手書きの細画を潰さないよう、erosion で黒ピクセルが 50% 未満に
-/// 減ったらストロークが細すぎる（1px幅）と判断して補正を無効化する。
-pub(crate) fn compensate_ink_bleed(binary: &[u8], w: u32, h: u32) -> Vec<u8> {
-    // binary は Sauvola 出力形式（0=黒, 255=白）
-    let before_black = binary.iter().filter(|&&v| v == 0).count();
-    if before_black < 8 {
-        // ほぼ空白セル: 補正しても無意味
-        return binary.to_vec();
-    }
-    let eroded = morphological_erode(binary, w, h);
-    let after_black = eroded.iter().filter(|&&v| v == 0).count();
-    if (after_black as f64) / (before_black as f64) < 0.5 {
-        // 細すぎるストローク保護: 補正をキャンセル
-        return binary.to_vec();
-    }
-    eroded
 }
 
 // ── モアレパターン検出・除去 ──
@@ -1180,53 +1090,6 @@ mod tests {
             unused_mark: unused,
             unused_ratio: if unused { 0.2 } else { 0.0 },
         }
-    }
-
-    // ── インクブリード補正のテスト (#57) ──
-
-    #[test]
-    fn compensate_ink_bleed_shrinks_thick_stroke() {
-        // 12×12 に 7×7 の太めストロークを置くと erosion で 5×5 (25/49=51%) まで縮小。
-        // 50% 以上残るので補正が適用される。
-        let w = 12u32;
-        let h = 12u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        for y in 2..9 {
-            for x in 2..9 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        let before_black = binary.iter().filter(|&&v| v == 0).count();
-        let out = compensate_ink_bleed(&binary, w, h);
-        let after_black = out.iter().filter(|&&v| v == 0).count();
-        assert!(after_black < before_black, "太いストロークは erosion で縮小するはず");
-        assert_eq!(after_black, 25, "7x7 の 1px erosion 後は 5x5 = 25px");
-    }
-
-    #[test]
-    fn compensate_ink_bleed_preserves_thin_stroke() {
-        // 1px 幅の縦棒は erosion でほぼ消える → 50% ガードで補正キャンセル、原形が維持される
-        let w = 9u32;
-        let h = 9u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        for y in 1..8 {
-            binary[(y * w + 4) as usize] = 0;
-        }
-        let original = binary.clone();
-        let out = compensate_ink_bleed(&binary, w, h);
-        assert_eq!(out, original, "細すぎるストロークは補正キャンセルで原形保持");
-    }
-
-    #[test]
-    fn compensate_ink_bleed_ignores_empty_cell() {
-        // 空白セル（黒<8）は早期リターンで無変更
-        let w = 9u32;
-        let h = 9u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        binary[0] = 0; // 1ピクセルだけ黒
-        let original = binary.clone();
-        let out = compensate_ink_bleed(&binary, w, h);
-        assert_eq!(out, original, "ほぼ空白のセルは補正しない");
     }
 
     fn make_uniform_image(w: u32, h: u32, color: Rgba<u8>) -> RgbaImage {
@@ -2231,43 +2094,6 @@ mod tests {
         assert_eq!(rect_sum(&integral, 3, 0, 0, 2, 2), 9);
         // (1,1)〜(2,2)の右下4ピクセル = 4
         assert_eq!(rect_sum(&integral, 3, 1, 1, 2, 2), 4);
-    }
-
-    // ── モルフォロジカル処理テスト ──
-
-    #[test]
-    fn erode_removes_isolated_black_pixel() {
-        // 白背景に孤立1pxの黒点 → Erodeで消える
-        let w = 5u32;
-        let h = 5u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        binary[(2 * w + 2) as usize] = 0; // 中央に黒1px
-        let result = morphological_erode(&binary, w, h);
-        // 孤立黒点は周囲が白なので白に変わる
-        assert_eq!(result[(2 * w + 2) as usize], 255, "孤立黒点がErodeで消えるべき");
-        // 全体が白であること
-        assert!(result.iter().all(|&v| v == 255), "全ピクセルが白であるべき");
-    }
-
-    #[test]
-    fn dilate_removes_isolated_white_pixel() {
-        // 黒背景に孤立1pxの白点 → Dilateで消える
-        let w = 5u32;
-        let h = 5u32;
-        let mut binary = vec![0u8; (w * h) as usize];
-        binary[(2 * w + 2) as usize] = 255; // 中央に白1px
-        let result = morphological_dilate(&binary, w, h);
-        // 孤立白点は周囲が黒なので黒に変わる
-        assert_eq!(result[(2 * w + 2) as usize], 0, "孤立白点がDilateで消えるべき");
-        // 全体が黒であること
-        assert!(result.iter().all(|&v| v == 0), "全ピクセルが黒であるべき");
-    }
-
-    #[test]
-    fn morphological_empty_image() {
-        // 0x0画像 → 空のVecを返す
-        assert!(morphological_erode(&[], 0, 0).is_empty());
-        assert!(morphological_dilate(&[], 0, 0).is_empty());
     }
 
     // ── CLAHE テスト ──

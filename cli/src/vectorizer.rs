@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::cell::{
-    apply_cell_quality_gate, apply_clahe_pub, binarize_hybrid_pub, compensate_ink_bleed,
-    rgba_to_gray_pub, CellQuality,
+    apply_cell_quality_gate, apply_clahe_pub, binarize_hybrid_pub, rgba_to_gray_pub, CellQuality,
 };
 use crate::layout;
 
@@ -719,10 +718,7 @@ fn extract_rects(binary_sauvola: &[u8], w: u32, h: u32) -> Option<(Vec<(u32, u32
 /// 戻り値: (0=黒/255=白のバイナリ, 品質情報)
 ///
 /// 処理順: グレー化 → CLAHE → ハイブリッド二値化（グローバル閾値 OR Sauvola、#136）
-/// → **品質ゲート（境界接触成分の除去 + 面積フィルタ）**
-/// → インクブリード補正。
-/// ゲートをインクブリード補正（1px erosion）より前に置くのは、erosion で
-/// 残渣の境界接触が1px後退して検出帯から外れるのを防ぐため。
+/// → **品質ゲート（境界接触成分の除去 + 面積フィルタ）**。
 pub fn binarize_with_quality(img: &RgbaImage) -> (Vec<u8>, CellQuality) {
     let w = img.width();
     let h = img.height();
@@ -733,7 +729,6 @@ pub fn binarize_with_quality(img: &RgbaImage) -> (Vec<u8>, CellQuality) {
     let gray = if crate::ablate::off("clahe") { gray } else { apply_clahe_pub(&gray, w, h) };
     let mut binary = binarize_hybrid_pub(&gray, w, h);
     let quality = if crate::ablate::off("quality_gate") { CellQuality::empty() } else { apply_cell_quality_gate(&mut binary, w, h) };
-    let binary = if crate::ablate::off("ink_bleed") { binary } else { compensate_ink_bleed(&binary, w, h) };
     (binary, quality)
 }
 
