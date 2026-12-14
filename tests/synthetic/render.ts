@@ -126,7 +126,7 @@ function glyphAlpha(
   const dx = (rand() * 2 - 1) * px(style.offsetMm);
   const dy = (rand() * 2 - 1) * px(style.offsetMm);
   const scale = 1 + (rand() * 2 - 1) * style.scaleJitter;
-  const weightVar = (rand() * 2 - 1) * (style.id === 'print' ? 0 : 0.08);
+  const weightVar = (rand() * 2 - 1) * style.weightJitter;
 
   ctx.save();
   ctx.translate(n / 2 + dx, n / 2 + dy);
@@ -225,7 +225,8 @@ function drawUnusedShape(
     case 'cross': {
       ctx.lineWidth = Math.max(1, px(m.widthMm));
       const hx = m.lengthMm / 2;
-      const hy = (UNUSED_HEIGHT - 1.6) / 2; // 欄の高さの内側いっぱいまで
+      // 欄の判定領域（内寄せ後）の高さの半分。UNUSED_HEIGHT が小さくても潰れないよう下限を置く
+      const hy = Math.max(0.2, (UNUSED_HEIGHT - UNUSED_INNER_MARGIN_MM * 2) / 2);
       ctx.beginPath();
       ctx.moveTo(px(cx - hx), px(cy - hy));
       ctx.lineTo(px(cx + hx), px(cy + hy));

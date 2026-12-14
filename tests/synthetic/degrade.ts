@@ -23,6 +23,11 @@ export interface EncodedImage {
   ext: 'png' | 'jpg';
 }
 
+/**
+ * 強さごとのパラメータ表。
+ * 幾何系（perspective / tilt-shadow / wood）は排他: 同時に指定すると wood > perspective >
+ * tilt-shadow の順で1つだけ適用される。重ねたい場合は別ケースにする。
+ */
 /** 強さごとのパラメータ表（[severity1, severity2]）。docs に載せる値の正本はここ */
 export const DEGRADE_PARAMS = {
   /** 台形歪み・回転（度）・余白 */

@@ -32,6 +32,8 @@ export interface SourceStyle {
   size: number;
   /** 太さ操作。0 = そのまま、負 = 細く、正 = 太く（ぼかし後のしきい値をずらす）*/
   weight: number;
+  /** 太さのマスごとのゆらぎ（±）。活字の基準線は 0 */
+  weightJitter: number;
   /** 線のうねり（mm）。手書きの線の揺れ */
   wobbleMm: number;
   /** 筆圧ムラ（0..1。0 = 一定）*/
@@ -48,6 +50,7 @@ export const SOURCES: Record<SourceId, SourceStyle> = {
     scaleJitter: 0,
     size: 0.75,
     weight: 0,
+    weightJitter: 0,
     wobbleMm: 0,
     pressure: 0,
   },
@@ -60,6 +63,7 @@ export const SOURCES: Record<SourceId, SourceStyle> = {
     scaleJitter: 0.06,
     size: 0.75,
     weight: 0.15,
+    weightJitter: 0.08,
     wobbleMm: 0,
     pressure: 0,
   },
@@ -72,6 +76,7 @@ export const SOURCES: Record<SourceId, SourceStyle> = {
     scaleJitter: 0.08,
     size: 0.72,
     weight: 0.1,
+    weightJitter: 0.08,
     wobbleMm: 0.3,
     pressure: 0.25,
   },
@@ -84,6 +89,7 @@ export const SOURCES: Record<SourceId, SourceStyle> = {
     scaleJitter: 0.08,
     size: 0.72,
     weight: 0.45,
+    weightJitter: 0.08,
     wobbleMm: 0.4,
     pressure: 0.5,
   },
@@ -96,6 +102,7 @@ export const SOURCES: Record<SourceId, SourceStyle> = {
     scaleJitter: 0.08,
     size: 0.72,
     weight: -0.4,
+    weightJitter: 0.08,
     wobbleMm: 0.25,
     pressure: 0.2,
   },

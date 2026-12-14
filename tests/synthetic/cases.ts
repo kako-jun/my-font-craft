@@ -104,6 +104,13 @@ export function representativeCases(): CaseSpec[] {
   return [
     mk('rep-A-none', 'print', 'black-pen', []),
     mk('rep-hand-photo', 'hand', 'black-pen', PHOTO_LIKE),
+    // 「使わない」欄: 幅0.5mmの縦線（確実に印と読まれる）と、濃さ0.2の線（理想条件で面積比0% = 空欄）の対比
+    mk('rep-unused', 'print', 'black-pen', [], {
+      unused: [
+        { charIdx: 0, cellIdx: 0, shape: 'vline', widthMm: 0.5, lengthMm: 1.6, density: 1 },
+        { charIdx: 2, cellIdx: 0, shape: 'vline', widthMm: 0.5, lengthMm: 1.6, density: 0.2 },
+      ],
+    }),
   ];
 }
 

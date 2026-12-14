@@ -52,13 +52,19 @@ describe('合成テストデータ生成器: 決定論', () => {
 });
 
 // WASM は CI では事前にビルドされる。ローカルで未ビルドなら代表ケースだけスキップする
-describe.skipIf(!wasmAvailable())('合成テストデータ: v4 の処理経路（代表ケース）', () => {
+// CI では WASM が無い＝ビルド手順の欠落なので、スキップせず失敗させる
+const skipWasm = !wasmAvailable() && !process.env.CI;
+describe.skipIf(skipWasm)('合成テストデータ: v4 の処理経路（代表ケース）', () => {
   for (const spec of representativeCases()) {
     it(`${spec.id}: 受理され、再現率と空セル誤検出が基準内`, async () => {
       const m = await measureCase(await renderCase(spec));
       const v = verdict(m);
       expect(v.reasons).toEqual([]);
       expect(m.writtenCells).toBeGreaterThan(40);
+      if (spec.unused) {
+        // 印あり・空欄の両方が期待どおり読まれていること（verdict の不一致検査に加えて明示）
+        expect(m.unusedChecks.map((u) => u.observedMarked)).toEqual([true, false]);
+      }
     });
   }
 });
