@@ -15,7 +15,7 @@ describe('template PDF header and guide text', () => {
   it('explains the black frame and the "unused" box in the printed guide line', () => {
     expect(TEMPLATE_WRITE_GUIDE).toContain('黒枠');
     expect(TEMPLATE_WRITE_GUIDE).toContain('使わない');
-    // v4 はモノクロ・黒枠のみ。旧テンプレの青い内枠・ガイド線・チェック欄の語は出さない
+    // v4 はモノクロ・黒枠のみ。青い内枠・ガイド線・チェック欄の語は出さない
     expect(TEMPLATE_WRITE_GUIDE).not.toContain('青');
     expect(TEMPLATE_WRITE_GUIDE).not.toContain('チェック');
     expect(TEMPLATE_WRITE_GUIDE).not.toContain('✓');

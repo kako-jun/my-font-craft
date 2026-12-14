@@ -198,8 +198,8 @@ describe('processImages: 「使わない」印の除外一覧 (#142)', () => {
   });
 });
 
-describe('processImages: 旧テンプレのフィールド (#142)', () => {
-  it('cyan_sample_detected=false（旧 wasm の出力）が来てもシアン警告を出さない', async () => {
+describe('processImages: シアン警告 (#142)', () => {
+  it('cyan_sample_detected=false が来てもシアン警告を出さない', async () => {
     const { messages } = await run([
       page(1, [cell({ cellIndex: 0, adopted: true })], { cyan_sample_detected: false }),
     ]);

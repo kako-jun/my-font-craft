@@ -10,8 +10,8 @@ use std::path::Path;
 /// crop は黒枠の内側のほぼ全体（13.4mm）で、黒枠の内側全体が字の領域になる（#142）。
 /// 枠の消し残しが写りやすい外周 5%（約 0.67mm）だけを字の有無の判定から外し、中央の約 12mm 四方
 /// （黒枠内側の約 80%）で数える。crop は黒枠の内縁より 0.6mm 内側から始まるので、枠の内縁から
-/// 約 1.3mm の内側までが判定に入る。旧テンプレの 12% は「内枠（10mm）の中だけに書く」前提で、
-/// 枠いっぱいに書く v4 では、枠の隅に小さく書く「、」などが字なしに落ちるため狭めた
+/// 約 1.3mm の内側までが判定に入る。枠いっぱいに書くので、枠の隅に小さく書く「、」などが
+/// 字なしに落ちないよう、外周は 5% だけに留める
 const INK_REGION_MARGIN_RATIO: f64 = 0.05;
 
 /// 1マスの解析結果
@@ -321,25 +321,33 @@ fn judge_adoption(slots: &[SlotResult]) -> (Vec<usize>, Vec<usize>, String) {
     }
 }
 
-/// 紙の白の明るさを推定する（ページ全体の輝度ヒストグラムの最頻値。輝度 100 未満は
-/// 手書き・印字のインクとみなして除く）。「使わない」欄の相対濃度の基準に使う。
-/// 紙がほぼ見つからない異常入力は 255（純白）を返す
-fn estimate_paper_luma(img: &RgbaImage) -> f64 {
-    const PAPER_LUMINANCE_FLOOR: usize = 100;
+/// 紙の輝度の下限。これ未満は手書き・印字のインクとみなして紙の推定から除く
+const PAPER_LUMINANCE_FLOOR: usize = 100;
+
+/// 紙の輝度 = ページ全体の輝度ヒストグラムの最頻値（輝度 `PAPER_LUMINANCE_FLOOR` 未満は除く）。
+/// 該当する画素が1つもなければ None。紙白正規化（pipeline）と「使わない」欄の
+/// 相対濃度の基準（`estimate_paper_luma`）が共有する
+pub(crate) fn paper_luminance_mode(img: &RgbaImage) -> Option<u32> {
     let mut hist = [0u64; 256];
     for p in img.pixels() {
         let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
         hist[lum.min(255) as usize] += 1;
     }
-    let mut mode = 255usize;
+    let mut mode = None;
     let mut mode_count = 0u64;
     for (i, &c) in hist.iter().enumerate().skip(PAPER_LUMINANCE_FLOOR) {
         if c > mode_count {
             mode_count = c;
-            mode = i;
+            mode = Some(i as u32);
         }
     }
-    mode as f64
+    mode
+}
+
+/// 紙の白の明るさを推定する。「使わない」欄の相対濃度の基準に使う。
+/// 紙がほぼ見つからない異常入力は 255（純白）を返す
+fn estimate_paper_luma(img: &RgbaImage) -> f64 {
+    paper_luminance_mode(img).unwrap_or(255) as f64
 }
 
 /// 「使わない」欄の書き込み面積比を測る。
@@ -908,7 +916,7 @@ fn sauvola_binarize(gray: &[u8], w: u32, h: u32, k: f64, window_size: u32) -> Ve
 ///
 /// 較正値 180: 実写真（筆ペン, IMG_20260720_162145.jpg, session #136）で
 /// 太い筆ペンストローク内部（輝度おおよそ20〜60）を確実にインク判定しつつ、
-/// 印刷ガイド線の薄グレー残骸（輝度およそ200台後半〜白に近い、erase_grid_lines
+/// 枠線の消し残しや紙のムラ（輝度およそ200台後半〜白に近い、erase_grid_lines
 /// 後段で大半は消えているが取りこぼしが輝度220以上に残る想定）を拾わない値として選定。
 /// Sauvola単独の弱点（窓幅を超える太いストロークで局所コントラストが消え内部を
 /// 背景と誤判定する = 空洞化）を、紙白正規化済みという前提を活かした固定閾値で補う。

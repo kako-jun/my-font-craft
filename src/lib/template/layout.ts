@@ -57,7 +57,7 @@ export const TICK_LENGTH = 1.0;
 export const TICK_LINE_WIDTH = 0.25;
 
 // QRコード（本文領域下、左下付近）
-// 本文最終行チェック欄下端: y=266、bottomマーカー: y=287〜295
+// 本文最終行の「使わない」欄下端: y=266、bottomマーカー: y=287〜295
 // QR下端(267+15=282)はbottomマーカー(y=287)より上で干渉なし
 export const QR_X = 20;
 export const QR_Y = 267;
