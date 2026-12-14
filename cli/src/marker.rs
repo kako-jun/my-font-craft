@@ -592,7 +592,8 @@ pub struct PaperQuad {
 }
 
 impl PaperQuad {
-    /// 点 (x, y) が四角形の内側にあるか。`tol` px までは外側も許す
+    /// 点 (x, y) が四角形の内側にあるか。`tol` px までは外側も許す。凸な四角形が前提で、
+    /// 退化（面積 0）なら常に false。通常は detect_paper_quad の面積・縦横比の検査を通ったものだけが渡る
     pub fn contains(&self, x: f64, y: f64, tol: f64) -> bool {
         let pts = [self.tl, self.tr, self.br, self.bl];
         // 重心を基準に、各辺について点が重心と同じ側（許容つき）にあるかで判定する
@@ -603,8 +604,12 @@ impl PaperQuad {
             let (bx, by) = pts[(i + 1) % 4];
             let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt().max(1e-9);
             let side = |px: f64, py: f64| ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / len;
-            let inner = side(cx, cy).signum();
-            if side(x, y) * inner < -tol {
+            let c = side(cx, cy);
+            // 退化した四角形（重心が辺の上）では内側が定まらないので、安全側に false
+            if c.abs() < 1e-9 {
+                return false;
+            }
+            if side(x, y) * c.signum() < -tol {
                 return false;
             }
         }
@@ -3032,9 +3037,9 @@ mod tests {
         for (mx, my) in markers {
             draw_filled_circle(&mut binary, mx, my, r, 0);
         }
-        let mut corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)];
+        let raw_corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)];
         // 回した紙の「画像上の位置での」TL/TR/BL/BR に並べ替える（x+y・x-y の極値）
-        let pts = corners;
+        let pts = raw_corners;
         let pick = |f: &dyn Fn(&(f64, f64)) -> f64, max: bool| {
             let mut best = pts[0];
             for p in pts {
@@ -3044,13 +3049,12 @@ mod tests {
             }
             best
         };
-        corners = [
+        let corners = [
             pick(&|p| p.0 + p.1, false),
             pick(&|p| p.0 - p.1, true),
             pick(&|p| p.0 - p.1, false),
             pick(&|p| p.0 + p.1, true),
         ];
-        let mut sorted = markers;
         let ms = markers;
         let pickm = |f: &dyn Fn(&(f64, f64)) -> f64, max: bool| {
             let mut best = ms[0];
@@ -3061,7 +3065,7 @@ mod tests {
             }
             best
         };
-        sorted = [
+        let sorted = [
             pickm(&|p| p.0 + p.1, false),
             pickm(&|p| p.0 - p.1, true),
             pickm(&|p| p.0 - p.1, false),
@@ -3108,6 +3112,9 @@ mod tests {
         assert!(!q.contains(-5.0, 100.0, 0.0));
         assert!(q.contains(-5.0, 100.0, 6.0));
         assert!(!q.contains(50.0, 230.0, 20.0));
+        // 退化（4 点が一直線）は常に false
+        let flat = PaperQuad { tl: (0.0, 0.0), tr: (10.0, 0.0), bl: (20.0, 0.0), br: (30.0, 0.0) };
+        assert!(!flat.contains(15.0, 0.0, 5.0));
     }
 
     #[test]
