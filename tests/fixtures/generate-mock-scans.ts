@@ -235,6 +235,33 @@ function drawGlyphWithJitter(
   ctx.textBaseline = 'alphabetic';
 }
 
+/**
+ * 「使わない」欄に書き込みを入れるマスの指定（#142）。値は 1 ページ内の文字インデックス。
+ * left = 1つ目のマス（字を書くマス）の欄、right = 2つ目のマス（空欄のマス）の欄に印を付ける。
+ */
+export interface UnusedMarks {
+  left?: Set<number>;
+  right?: Set<number>;
+}
+
+/** 「使わない」欄に太さ 0.5mm の斜線 2 本（×印）を書く */
+function drawUnusedMark(ctx: CanvasRenderingContext2D, posX: number, posY: number) {
+  const x0 = posX + 3;
+  const x1 = posX + CELL_SIZE - 3;
+  const y0 = posY + CELL_SIZE + 0.8;
+  const y1 = posY + CELL_SIZE + UNUSED_HEIGHT - 0.8;
+  ctx.save();
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = Math.max(2, px(0.5));
+  ctx.beginPath();
+  ctx.moveTo(px(x0), px(y0));
+  ctx.lineTo(px(x1), px(y1));
+  ctx.moveTo(px(x1), px(y0));
+  ctx.lineTo(px(x0), px(y1));
+  ctx.stroke();
+  ctx.restore();
+}
+
 async function generatePage(
   pageIdx: number,
   chars: string[],
@@ -243,6 +270,7 @@ async function generatePage(
   emptyReviewCharIndices?: Set<number>,
   glyphJitterSeed?: number,
   skipCornerMarkers?: boolean,
+  unusedMarks?: UnusedMarks,
 ): Promise<Buffer> {
   const canvas = createCanvas(canvasW, canvasH);
   const ctx = canvas.getContext('2d');
@@ -335,6 +363,12 @@ async function generatePage(
 
         // 「使わない」欄（黒枠のみ・中身は空。枠の直下に隣接）
         ctx.strokeRect(px(pos.x), px(pos.y + CELL_SIZE), px(CELL_SIZE), px(UNUSED_HEIGHT));
+
+        // 「使わない」欄への書き込み（指定されたマスだけ）
+        const marks = cellIdx === 0 ? unusedMarks?.left : unusedMarks?.right;
+        if (marks?.has(charIdx)) {
+          drawUnusedMark(ctx, pos.x, pos.y);
+        }
 
         // 英数字用の目盛り（黒枠の外側。テンプレートPDF generator.ts と同じ位置）
         const frameHalf = FRAME_LINE_WIDTH / 2;
@@ -771,6 +805,55 @@ export async function generateMarkerMissingScans(outputDir: string): Promise<str
   return files;
 }
 
+/**
+ * 「使わない」印バリアント（#142）。
+ * - 'some': 各ページ先頭 UNUSED_EXCLUDED_CHARS_PER_PAGE 文字の字ありマス（左）の欄に印を付ける
+ *   （= 除外される字）。さらに各ページの次の1文字は「字なしの右マス」の欄にだけ印を付ける
+ *   （= 候補なしの印は無視され、左の字が普通に採用される）。
+ * - 'all': 全文字の字ありマス（左）の欄に印を付ける（= 採用0字）。
+ */
+export const UNUSED_EXCLUDED_CHARS_PER_PAGE = 3;
+
+export async function generateUnusedMarkScans(
+  outputDir: string,
+  mode: 'some' | 'all',
+): Promise<string[]> {
+  prepareOutputDir(outputDir);
+
+  const totalPages = Math.ceil(HIRAGANA.length / CHARS_PER_PAGE);
+  const files: string[] = [];
+
+  for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+    const start = pageIdx * CHARS_PER_PAGE;
+    const pageChars = HIRAGANA.slice(start, start + CHARS_PER_PAGE);
+    const marks: UnusedMarks =
+      mode === 'all'
+        ? { left: new Set(pageChars.map((_, i) => i)) }
+        : {
+            left: new Set(Array.from({ length: UNUSED_EXCLUDED_CHARS_PER_PAGE }, (_, i) => i)),
+            right: new Set([UNUSED_EXCLUDED_CHARS_PER_PAGE]),
+          };
+
+    const buffer = await generatePage(
+      pageIdx,
+      pageChars,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      marks,
+    );
+    const filename = `page-${String(pageIdx + 1).padStart(2, '0')}-unused-${mode}.png`;
+    const filepath = path.join(outputDir, filename);
+    fs.writeFileSync(filepath, buffer);
+    files.push(filepath);
+    console.log(`Generated: ${filename} (unused marks: ${mode})`);
+  }
+
+  return files;
+}
+
 // CLI から直接実行された場合
 if (
   process.argv[1]?.endsWith('generate-mock-scans.ts') ||
@@ -787,6 +870,8 @@ if (
   const lightingDir = path.join(fixturesDir, 'mock-scans-lighting');
   const captureDir = path.join(fixturesDir, 'mock-scans-capture');
   const markerMissingDir = path.join(fixturesDir, 'mock-scans-marker-missing');
+  const unusedSomeDir = path.join(fixturesDir, 'mock-scans-unused-some');
+  const unusedAllDir = path.join(fixturesDir, 'mock-scans-unused-all');
   generateMockScans(outDir)
     .then((files) => generateDistortedScans(files, distortedDir).then((d) => [...files, ...d]))
     .then((files) => generateResidueScans(residueDir).then((r) => [...files, ...r]))
@@ -797,6 +882,8 @@ if (
     .then((files) => generateLightingScans(lightingDir).then((l) => [...files, ...l]))
     .then((files) => generateCaptureScans(captureDir).then((c) => [...files, ...c]))
     .then((files) => generateMarkerMissingScans(markerMissingDir).then((m) => [...files, ...m]))
+    .then((files) => generateUnusedMarkScans(unusedSomeDir, 'some').then((u) => [...files, ...u]))
+    .then((files) => generateUnusedMarkScans(unusedAllDir, 'all').then((u) => [...files, ...u]))
     .then((files) => {
       console.log(`\nDone! Generated ${files.length} mock scan images.`);
     })
