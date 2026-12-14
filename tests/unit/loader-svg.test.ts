@@ -2,7 +2,7 @@
  * pathsToSvgDataUrl の座標系固定テスト（#111 QA）。
  *
  * loader.ts はセル crop の em 範囲（CROP_X_MIN 等の4定数）をハードコードしており、
- * Rust 側 vectorizer::crop_em_bounds()（≒ (41.1, -78.9, 958.9, 838.9)、
+ * Rust 側 vectorizer::crop_em_bounds()（≒ (13.7, -106.3, 986.3, 866.3)、
  * crop_em_bounds_matches_layout テストで固定）との drift をここで検知する。
  * どちらかを変えたら両方のテストが落ちる（#142 で黒枠内側基準に更新）。
  */
@@ -12,12 +12,12 @@ import { pathsToSvgDataUrl, cropEmBounds } from '../../src/lib/wasm/loader';
 import type { WasmPathCommand } from '../../src/lib/wasm/loader';
 
 describe('cropEmBounds: Rust crop_em_bounds と同じ値 (#142)', () => {
-  it('黒枠の内側基準の crop 範囲 ≒ (41.1, -78.9, 958.9, 838.9)', () => {
+  it('黒枠の内側基準の crop 範囲 ≒ (13.7, -106.3, 986.3, 866.3)', () => {
     const b = cropEmBounds();
-    expect(b.xMin).toBeCloseTo(41.0959, 3);
-    expect(b.xMax).toBeCloseTo(958.9041, 3);
-    expect(b.yMin).toBeCloseTo(-78.9041, 3);
-    expect(b.yMax).toBeCloseTo(838.9041, 3);
+    expect(b.xMin).toBeCloseTo(13.6986, 3);
+    expect(b.xMax).toBeCloseTo(986.3014, 3);
+    expect(b.yMin).toBeCloseTo(-106.3014, 3);
+    expect(b.yMax).toBeCloseTo(866.3014, 3);
   });
 });
 

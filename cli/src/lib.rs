@@ -21,6 +21,7 @@ pub mod layout;
 pub mod marker;
 pub mod perspective;
 pub mod qr;
+pub mod frame;
 pub mod cell;
 pub mod vectorizer;
 pub mod pipeline;

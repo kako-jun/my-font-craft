@@ -42,9 +42,9 @@ export const GLYPH_BOX_SIZE = CELL_SIZE - FRAME_LINE_WIDTH;
 export const UNITS_PER_EM = 1000;
 export const EMBOX_BOTTOM_Y = -120;
 
-// セル切り出し（正本: cli/src/layout.rs）。公称のマス位置からこの幅だけ内側を crop する。
+// セル切り出し（正本: cli/src/layout.rs）。公称のマス位置からこの幅だけ内側を、枠に吸着して crop する（#143）。
 // 結果の em 範囲（プレビューの viewBox）を TS 側で再計算するために持つ
-export const CELL_CROP_MARGIN = 0.8;
+export const CELL_CROP_MARGIN = 0.4;
 export const CELL_CROP_SIZE = CELL_SIZE - CELL_CROP_MARGIN * 2;
 
 // 英数字用の目盛り（黒枠の外側）。ベースライン（em Y=0）は枠の内側下端から

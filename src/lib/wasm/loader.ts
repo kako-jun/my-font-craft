@@ -204,9 +204,9 @@ export function cropEmBounds(): { xMin: number; yMin: number; xMax: number; yMax
 /**
  * ベジェパスを SVG Data URL に変換する（TTF に近い見た目のプレビュー用）
  * 座標系: Rust 側のセル→em 固定変換（#111 / #142、vectorizer.rs）はセル crop 全域を
- *   x ∈ [41.1, 958.9], y ∈ [-78.9, 838.9]（font 座標、y 上向き）に写す
+ *   x ∈ [13.7, 986.3], y ∈ [-106.3, 866.3]（font 座標、y 上向き）に写す
  *   （Rust 側 crop_em_bounds() と同じ値。黒枠の内側 14.6mm = em-square、
- *   枠の内側下端 = y=-120、crop は枠の内側より 0.6mm 内側）。
+ *   枠の内側下端 = y=-120、crop は枠の内側より 0.2mm 内側）。
  * SVG は y 下向きなので反転する。viewBox を crop 全域に揃えることで、
  * 書いた位置・大きさ（descender の y<0 も含む）がプレビューにそのまま出る
  */

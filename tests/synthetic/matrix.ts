@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLadder, PHOTO_LIKE, unusedSweepCase, unusedSweepMarks } from './cases';
 import { measureCase, verdict, type PageMetrics } from './measure';
-import { renderCase } from './render';
+import { renderCase, UNUSED_INNER_MARGIN_MM } from './render';
 import type { CaseSpec } from './spec';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -52,7 +52,7 @@ async function main() {
   }
 
   console.log(
-    '\n## 「使わない」欄の閾値実測（濃度しきい値 0.25・面積しきい値 3%・内寄せ 0.7mm）\n',
+    `\n## 「使わない」欄の閾値実測（濃度しきい値 0.25・面積しきい値 3%・内寄せ ${UNUSED_INNER_MARGIN_MM}mm）\n`,
   );
   const labels = unusedSweepMarks().map((m) => m.label);
   for (const [name, degrade] of [

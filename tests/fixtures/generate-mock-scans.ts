@@ -144,20 +144,20 @@ export const RESIDUE_INJECT_CHARS_PER_PAGE = 5;
 /**
  * セルに枠残渣風のノイズを描き込む（#110 品質ゲートの検証用）。
  *
- * Rust 側のセル切り出しは cell 左上から 0.8mm マージンで crop するので、
- * crop 境界（0.8mm）を跨ぐ位置に細い黒線を描くと「セル境界に接触する残渣」になる。
- * - 横線: crop 上端に接触する罫線残渣風（幅8mm、厚み5px）
- * - 縦線: crop 左端に接触する枠残渣風（長さ7mm、厚み5px）
+ * Rust 側のセル切り出しは黒枠に吸着してから cell 左上から 0.4mm マージンで crop する（#143）ので、
+ * crop 境界（0.4mm）を跨ぐ位置に細い黒線を描くと「セル境界に接触する残渣」になる。
+ * - 横線: crop 上端に接触する罫線残渣風（幅8mm、厚み6px）
+ * - 縦線: crop 左端に接触する枠残渣風（長さ7mm、厚み6px）
  * - スペック: 内側の 3x3px 黒点（面積フィルタで除去される想定）
  * 黒(#000)で描くのは、罫線残骸除去（輝度150未満は保護）を
  * 意図的にすり抜けさせて「二値化まで生き残る残渣」を再現するため。
  */
 function drawCellResidue(ctx: CanvasRenderingContext2D, posX: number, posY: number) {
   ctx.fillStyle = '#000000';
-  // 横線: y = 1.35mm（crop 上端 1.5mm を跨ぐ）、x = 3mm から 8mm 分
-  ctx.fillRect(px(posX + 3), px(posY + 0.65), px(8), 5);
-  // 縦線: x = 0.65mm（crop 左端 0.8mm を跨ぐ）、y = 4mm から 7mm 分
-  ctx.fillRect(px(posX + 0.65), px(posY + 4), 5, px(7));
+  // 横線: y = 0.2mm 起点・厚み 6px（crop 上端 0.4mm を跨ぎ、crop 内に 3.6px 残る）、x = 3mm から 8mm 分
+  ctx.fillRect(px(posX + 3), px(posY + 0.2), px(8), 6);
+  // 縦線: x = 0.2mm 起点・厚み 6px（crop 左端 0.4mm を跨ぐ）、y = 4mm から 7mm 分
+  ctx.fillRect(px(posX + 0.2), px(posY + 4), 6, px(7));
   // 微小スペック: crop 内側（境界非接触）の 3x3px
   ctx.fillRect(px(posX + 3.0), px(posY + 3.0), 3, 3);
 }
