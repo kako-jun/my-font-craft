@@ -101,6 +101,9 @@ test.describe('「使わない」印の除外一覧と復元 (#142)', () => {
         await expect(page.locator('h2', { hasText: '「使わない」印で除外した字' })).toBeVisible();
         const items = page.locator('.unused-list__item');
         await expect(items).toHaveCount(excluded.length);
+        // 通常の読み込み: 除外字は採用 0 の字なので、「置き換わります」の文は出ない
+        await expect(page.locator('.unused-note')).toHaveCount(0);
+        await expect(page.locator('body')).not.toContainText('置き換わります。');
         const listed = await page
           .locator('.unused-list__thumb')
           .evaluateAll((els) => els.map((e) => (e as HTMLImageElement).alt));
@@ -181,6 +184,36 @@ test.describe('「使わない」印の除外一覧と復元 (#142)', () => {
         for (const c of HIRAGANA.filter((x) => x !== restored)) {
           expect(font.charToGlyph(c).index, `「${c}」がフォントに入っている`).toBe(0);
         }
+      });
+    } finally {
+      if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+    }
+  });
+
+  test('既存フォントを読み込んである（merge）と、置き換わる字があるので説明の第2文が出る', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(300_000);
+    const { zipPath } = await zipFixture('mock-scans-unused-some', 'test-upload-unused-merge.zip');
+    const fontPath = path.join(FIXTURES, 'fonts', 'NotoSansJP-MockScan.otf');
+
+    try {
+      await withStageLogs(page, testInfo, async () => {
+        await page.goto('/upload');
+        await expect(page.locator('h1')).toContainText('フォントを作成する');
+        await page.locator('#font-input').setInputFiles(fontPath);
+        await expect(page.locator('.message', { hasText: 'インポート完了' })).toBeVisible({
+          timeout: 60_000,
+        });
+        await page.locator('#zip-input').setInputFiles(zipPath);
+        await expect(page.locator('.unused-list__item').first()).toBeVisible({ timeout: 180_000 });
+
+        const note = page.locator('.unused-note');
+        await expect(note).toHaveCount(1);
+        await expect(note).toHaveText('すでにフォントにある字は、戻すとこの字に置き換わります。');
+        await page.screenshot({
+          path: path.join('/tmp/claude-1001/s/509663414693/scratchpad', 'merge-note.png'),
+        });
       });
     } finally {
       if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
