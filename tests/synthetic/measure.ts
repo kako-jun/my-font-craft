@@ -52,6 +52,11 @@ export function wasmAvailable(): boolean {
 
 let mod: MfcModule | null = null;
 
+/** アプリと同じ WASM を Node で初期化する（以後、src/lib/wasm/loader.ts の initWasm は初期化済みとして素通りする） */
+export async function initWasmForNode(): Promise<void> {
+  await loadWasm();
+}
+
 async function loadWasm(): Promise<MfcModule> {
   if (mod) return mod;
   if (!wasmAvailable()) {

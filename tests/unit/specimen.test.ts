@@ -1,0 +1,84 @@
+/**
+ * 試し刷り描画（src/lib/render/specimen.ts）と、取り置きシードの分離（#149）。
+ * 描画はブラウザ・Node 共通のモジュール。Node では node-canvas を createCanvas に渡す。
+ */
+import { createHash } from 'node:crypto';
+import { createCanvas } from 'canvas';
+import opentype from 'opentype.js';
+import { describe, it, expect } from 'vitest';
+import '../helpers/canvas-polyfill';
+import { buildFont, type VectorGlyph } from '../../src/lib/font/builder';
+import {
+  computeCoverage,
+  renderSpecimen,
+  type CanvasLike,
+  type SpecimenFont,
+} from '../../src/lib/render/specimen';
+import { DEV_SEEDS, HOLDOUT_SEED_NAMES, holdoutSeeds, seedFromName } from '../synthetic/seeds';
+
+function square(unicode: number): VectorGlyph {
+  return {
+    name: `uni${unicode.toString(16).toUpperCase()}`,
+    unicode,
+    advanceWidth: 1000,
+    paths: [
+      [
+        { type: 'M', x: 200, y: 100 },
+        { type: 'L', x: 800, y: 100 },
+        { type: 'L', x: 800, y: 700 },
+        { type: 'L', x: 200, y: 700 },
+        { type: 'Z', x: 200, y: 100 },
+      ],
+    ],
+  };
+}
+
+async function tinyFont(unicodes: number[]): Promise<SpecimenFont> {
+  const buf = await buildFont({ familyName: 'Tiny', glyphs: unicodes.map(square) });
+  return opentype.parse(buf);
+}
+
+type Png = CanvasLike & { toBuffer(t: 'image/png'): Buffer };
+const make = (w: number, h: number) => createCanvas(w, h) as unknown as Png;
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+describe('全字カバーの判定', () => {
+  it('入っていない字を欠けとして一覧する（重複は1回）', async () => {
+    const font = await tinyFont([0x3042, 0x3044]);
+    const cov = computeCoverage(font, ['あ', 'い', 'う', 'う', 'え']);
+    expect(cov.covered).toEqual(['あ', 'い']);
+    expect(cov.missing).toEqual(['う', 'え']);
+  });
+});
+
+describe('試し刷り描画', () => {
+  it('同じフォント・設定なら同じ画像（決定論）。欠けた字があれば画像が変わる', async () => {
+    const full = await tinyFont([0x3042, 0x3044, 0x3046]);
+    const part = await tinyFont([0x3042, 0x3044]);
+    const opts = {
+      createCanvas: make,
+      gridChars: ['あ', 'い', 'う'],
+      texts: [{ label: 't', text: 'あいう' }],
+    };
+    const a = renderSpecimen(full, opts).toBuffer('image/png');
+    const b = renderSpecimen(full, opts).toBuffer('image/png');
+    const c = renderSpecimen(part, opts).toBuffer('image/png');
+    expect(sha(a)).toBe(sha(b));
+    expect(sha(a)).not.toBe(sha(c));
+  });
+
+  it('既定の文章（いろは歌・カタカナ・pangram・数字・句読点）を組んで画像にできる', async () => {
+    const font = await tinyFont([0x3042]);
+    const canvas = renderSpecimen(font, { createCanvas: make, gridChars: ['あ', 'い'] });
+    expect(canvas.width).toBe(1000);
+    expect(canvas.height).toBeGreaterThan(300);
+  });
+});
+
+describe('シードの分離', () => {
+  it('取り置きシードは名前から決まり、直す側のシードと重ならない', () => {
+    expect(holdoutSeeds()).toEqual(HOLDOUT_SEED_NAMES.map(seedFromName));
+    expect(new Set(holdoutSeeds()).size).toBe(HOLDOUT_SEED_NAMES.length);
+    for (const s of holdoutSeeds()) expect(DEV_SEEDS).not.toContain(s);
+  });
+});
