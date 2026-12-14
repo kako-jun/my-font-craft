@@ -17,6 +17,7 @@ tests/fixtures/mock-scans-capture/
 tests/fixtures/mock-scans-marker-missing/
 tests/fixtures/mock-scans-unused-some/
 tests/fixtures/mock-scans-unused-all/
+tests/fixtures/synthetic-out/
 tests/fixtures/test-output.ttf
 tests/fixtures/test-blank-page.png
 tests/fixtures/test-upload*.zip
