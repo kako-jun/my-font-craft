@@ -234,10 +234,6 @@ pub fn run_pipeline(image_path: &Path, output_dir: &Path) -> Result<(), String> 
         .map_err(|e| format!("保存エラー: {e}"))?;
     log!("  → 05_corrected.png 保存完了");
 
-    // ステップ6.6: 中心マーカー検証
-    log!("\n=== ステップ6.6: 中心マーカー検証 ===");
-    verify_center_marker(&corrected);
-
     // ステップ6.6.5: レンズ歪み補正（9点TPS）
     // 4隅はホモグラフィーで合わせたが、中心がレンズの樽／糸巻き歪みでズレて
     // いるケース（スマホ広角レンズ、紙面までの距離が近い撮影）に対応する。
@@ -248,8 +244,6 @@ pub fn run_pipeline(image_path: &Path, output_dir: &Path) -> Result<(), String> 
             .save(output_dir.join("05d_tps_corrected.png"))
             .map_err(|e| format!("保存エラー: {e}"))?;
         log!("  → 05d_tps_corrected.png 保存完了");
-        log!("\n=== ステップ6.6.6: TPS後の中心マーカー残差 ===");
-        verify_center_marker(&corrected);
     }
 
     // ステップ6.7: 罫線直交性チェック＋微小回転補正
@@ -404,10 +398,6 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
         }
     }
 
-    // ステップ6.6: 中心マーカー検証
-    log!("=== 中心マーカー検証 ===");
-    verify_center_marker(&corrected);
-
     // ステップ6.6.5: レンズ歪み補正（9点TPS）
     log!("=== レンズ歪み補正（9点TPS） ===");
     let (corrected, tps_applied) = if crate::ablate::off("tps") {
@@ -415,9 +405,6 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
     } else {
         apply_lens_tps_correction(corrected)?
     };
-    if tps_applied {
-        verify_center_marker(&corrected);
-    }
 
     // ステップ6.7: 罫線直交性チェック（TPS適用後はスキップ — 端部ズレ防止）
     let corrected = if tps_applied || crate::ablate::off("ortho") {
@@ -1153,48 +1140,6 @@ fn apply_lens_tps_correction(corrected: RgbaImage) -> Result<(RgbaImage, bool), 
     log!("  中心残差 {err_mm:.2}mm — 9点TPS（4隅+4辺中点+中心）でレンズ歪み補正を適用");
     let warped = perspective::tps_warp(&corrected, &src_pts, &dst_pts);
     Ok((warped, true))
-}
-
-/// 中心マーカー検証（CLI/WASM共通）
-fn verify_center_marker(corrected: &RgbaImage) {
-    let gray = DynamicImage::ImageRgba8(corrected.clone()).into_luma8();
-    let threshold = marker::otsu_threshold(&gray);
-    let binary = marker::binarize(&gray, threshold);
-
-    match marker::detect_center_marker(&binary) {
-        Some(detected) => {
-            let (exp_cx, exp_cy) = layout::center_marker_center();
-            let exp_px_x = layout::mm_to_px(exp_cx);
-            let exp_px_y = layout::mm_to_px(exp_cy);
-
-            let dx = detected.cx - exp_px_x;
-            let dy = detected.cy - exp_px_y;
-            let err = (dx * dx + dy * dy).sqrt();
-            let err_mm = err / layout::mm_to_px(1.0);
-
-            let status = if err_mm < 0.5 {
-                "OK"
-            } else if err_mm < 1.0 {
-                "注意"
-            } else if err_mm < 3.0 {
-                "要改善"
-            } else {
-                "レンズ歪みの可能性"
-            };
-
-            log!(
-                "  中心マーカー: 期待({exp_px_x:.1}, {exp_px_y:.1}) 検出({:.1}, {:.1}) 残差={err:.1}px ({err_mm:.2}mm) [{status}]",
-                detected.cx, detected.cy
-            );
-
-            if err_mm > 3.0 {
-                log!("  ⚠ 中心の残差が大きい → ホモグラフィーでは補正できないレンズ歪み（バレル/ピンクッション）の可能性");
-            }
-        }
-        None => {
-            log!("  中心マーカー未検出（テンプレートに中心マーカーが無い可能性）");
-        }
-    }
 }
 
 /// QR読み取り（WASM用 — ファイル保存なし）
