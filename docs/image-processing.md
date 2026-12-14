@@ -288,7 +288,6 @@ function getCellPosition(row: number, col: number, cellIndex: number) {
 - crop の外周 5%（約 0.7mm）を除いた中央約 12.8mm 四方（黒枠内側の約 88%）で黒ピクセルが**2%未満** → 字なし
   （外周は枠線の消し残しが写りやすいので除く。`INK_REGION_MARGIN_RATIO`。
   枠いっぱいに書くので、枠の隅に小さく書く「、」などが字なしに落ちないよう、外周は 5% だけに留める）
-- ノイズ除去: 連続した黒領域が**10ピクセル未満**は無視
 
 ### 「使わない」欄の書き込み判定
 
@@ -353,7 +352,6 @@ function getCellPosition(row: number, col: number, cellIndex: number) {
    帯内でも面積 < 10px の微小成分はスペックノイズ扱いに降格して除去し、それ単独では
    needs_review を立てない（エッジのダストでセルが警告になる偽陽性を防ぐ）
 3. **面積フィルタ** — 境界に触れない成分でも面積 < 10px はスペックノイズとして除去
-   （空判定用 `remove_small_black_components` のベクター化経路への一般化）
 
 ### needs_review（要確認フラグ）
 

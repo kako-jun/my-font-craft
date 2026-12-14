@@ -448,13 +448,7 @@ fn measure_inner_black_ratio(img: &RgbaImage, margin_ratio: f64) -> f64 {
         gray
     };
     let gray = if crate::ablate::off("clahe") { gray } else { apply_clahe(&gray, w, h) };
-    let mut binary = binarize_hybrid(&gray, w, h);
-    // 孤立スペック除去: 二値化で残った小さな黒ブロブ（シアン残骸・点ノイズ）を消す。
-    // これがないと数px角の残骸が複数あるだけで空欄セルが「非空」と誤判定され、空欄を黒グリフ化しうる。
-    // 手書きストロークは連結成分が大きいので MIN_SPECK_AREA 程度では消えない（薄い細線でも面積は十分大きい）。
-    if !crate::ablate::off("speck") {
-        remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
-    }
+    let binary = binarize_hybrid(&gray, w, h);
 
     // 内側領域のみカウント
     let mut black_count = 0u32;
@@ -538,7 +532,7 @@ impl CellQuality {
 ///    帯内でも面積 < MIN_SPECK_AREA の微小成分はスペックノイズ扱いに降格して除去し、
 ///    それ単独では needs_review を立てない（エッジのダストでの偽陽性を防ぐ）。
 /// 2. **面積フィルタ** — 境界に触れない成分でも面積 < MIN_SPECK_AREA は
-///    スペックノイズとして除去（remove_small_black_components の一般化）。
+///    スペックノイズとして除去。
 /// 3. **品質スコア** — 除去数・除去面積比・残成分数・インク率から needs_review を決める。
 ///    条件（保守的）: 境界接触除去が発生 / 保護したはみ出しストロークがある /
 ///    除去面積比 > GATE_REVIEW_REMOVED_AREA_RATIO / 除去の結果 残成分がゼロ化。
@@ -663,73 +657,11 @@ pub fn apply_cell_quality_gate(binary: &mut [u8], w: u32, h: u32) -> CellQuality
     }
 }
 
-/// 空欄判定用スペック除去のしきい値（連結成分の面積、px）。
-/// 想定する残骸は 3px 角程度（面積 9）のシアン点ノイズなので、面積 9 以下（< 10）だけを消す。
+/// 品質ゲートの面積フィルタのしきい値（連結成分の面積、px）。
+/// 想定する残骸は 3px 角程度（面積 9）の点ノイズなので、面積 9 以下（< 10）だけを消す。
 /// 必要十分な最小値に絞ることで、かすれた細線が断片化しても消し過ぎないようにする。
 /// 手書きの細線は連結成分が長く面積が十分大きいため、この値では消えない。
 const MIN_SPECK_AREA: u32 = 10;
-
-/// 面積が min_area 未満の黒連結成分（4近傍）を白で塗りつぶす。
-/// binary は 0=黒(前景) / 非0=白(背景) の規約。
-fn remove_small_black_components(binary: &mut [u8], w: u32, h: u32, min_area: u32) {
-    let n = (w as usize) * (h as usize);
-    if binary.len() < n {
-        return;
-    }
-    let mut visited = vec![false; n];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut comp: Vec<usize> = Vec::new();
-
-    for start in 0..n {
-        if visited[start] || binary[start] != 0 {
-            continue;
-        }
-        comp.clear();
-        stack.clear();
-        stack.push(start);
-        visited[start] = true;
-
-        while let Some(idx) = stack.pop() {
-            comp.push(idx);
-            let x = (idx as u32) % w;
-            let y = (idx as u32) / w;
-            if x > 0 {
-                let ni = idx - 1;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-            if x + 1 < w {
-                let ni = idx + 1;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-            if y > 0 {
-                let ni = idx - w as usize;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-            if y + 1 < h {
-                let ni = idx + w as usize;
-                if !visited[ni] && binary[ni] == 0 {
-                    visited[ni] = true;
-                    stack.push(ni);
-                }
-            }
-        }
-
-        if (comp.len() as u32) < min_area {
-            for &idx in &comp {
-                binary[idx] = 255; // 白に倒す
-            }
-        }
-    }
-}
 
 // ── CLAHE（ローカルコントラスト正規化） ──
 
@@ -1470,49 +1402,6 @@ mod tests {
         let mut img = paper_image(235);
         paint(&mut img, 0, 0, 50, 50, 20); // 手書き（輝度100未満）はモードに数えない
         assert_eq!(estimate_paper_luma(&img), 235.0);
-    }
-
-    // ── remove_small_black_components ──
-
-    #[test]
-    fn remove_small_components_drops_specks_keeps_strokes() {
-        // 20x20 白(255)背景に、2x2 の小スペック(面積4)と 6x6 のブロック(面積36)を置く。
-        // MIN_SPECK_AREA=10 未満の小スペックだけ消え、大きいブロックは残るべき。
-        let w = 20u32;
-        let h = 20u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        // スペック: (1,1)..(3,3)
-        for y in 1..3 {
-            for x in 1..3 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        // ブロック: (10,10)..(16,16)
-        for y in 10..16 {
-            for x in 10..16 {
-                binary[(y * w + x) as usize] = 0;
-            }
-        }
-        remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
-
-        // スペックは消えている
-        assert_eq!(binary[(w + 1) as usize], 255, "面積4のスペックは消えるべき");
-        // ブロックは残っている
-        assert_eq!(binary[(12 * w + 12) as usize], 0, "面積36のブロックは残るべき");
-    }
-
-    #[test]
-    fn remove_small_components_keeps_thin_stroke() {
-        // かすれ細線の代理: 1px 幅・長さ15 の横線（面積15）。MIN_SPECK_AREA=10 では消えないこと。
-        // 手書きストロークが断片化しても連結していれば残る、を保証するための回帰テスト。
-        let w = 20u32;
-        let h = 20u32;
-        let mut binary = vec![255u8; (w * h) as usize];
-        for x in 2..17 {
-            binary[(10 * w + x) as usize] = 0;
-        }
-        remove_small_black_components(&mut binary, w, h, MIN_SPECK_AREA);
-        assert_eq!(binary[(10 * w + 9) as usize], 0, "面積15の細線は残るべき");
     }
 
     // ── apply_cell_quality_gate（#110: セル品質ゲート） ──
