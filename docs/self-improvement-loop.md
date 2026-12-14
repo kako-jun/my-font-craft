@@ -66,3 +66,10 @@ const canvas = renderSpecimen(font, {
 ```
 
 Node では `createCanvas`（node-canvas）を渡す。決定論テストは `tests/unit/specimen.test.ts`、軽いカバー判定は `tests/unit/loop.test.ts`（CI の `npm test`）。
+
+## 決定論の範囲と注意
+
+- **TTF のバイト列**: opentype.js は head テーブルの created/modified に現在時刻を入れるため、そのままでは実行のたびに変わる。ループでは `tests/synthetic/pipeline.ts` の `buildFontDeterministic` が呼び出し中だけ時刻を固定する（`src/` は変えない）。別プロセス 2 回で TTF・PNG の sha256 が一致することを確認済み。
+- **画像（PNG）**: 見出し・ラベル（`14px sans-serif`）は Canvas のシステムフォントで描くため、**同じ環境の中でだけ**決定論（別の機械・別のフォント構成ではラベルの字形が変わる）。字・赤枠は TTF のアウトラインで描くので環境に依存しない。
+- **欠けの判定**（`hasGlyph`）は `charToGlyphIndex > 0` だけを見る。`src/lib/font/builder.ts` が空パスのグリフを登録しない（#117）ので、「入っている」＝「空でないグリフがある」と一致する。
+- **取り置きシードの分離は運用ルール**で、仕組みはフラグだけ（`--holdout` を付けたときだけ取り置きシードを使う）。`--seeds` に数値を渡せば取り置きシードの値も見えてしまう。直す側が取り置きの画像・表を見て直さない、というルールで守る。

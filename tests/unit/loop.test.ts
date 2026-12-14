@@ -30,4 +30,21 @@ describe.skipIf(skipWasm)('ループ: 合成ページ → アプリ経路 → TT
     expect(cov.missing).toEqual([]);
     expect(cov.covered).toHaveLength(47);
   });
+
+  it('負のケース: パイプラインがグリフを落とした字（字を書かなかったマス）は欠けとして出る', async () => {
+    const rc = await renderCase({
+      id: 'loop-negative',
+      seed: 0x141,
+      pageIdx: 0,
+      source: 'print',
+      ink: 'black-pen',
+      degrade: [],
+      blankChars: [3, 10],
+    });
+    const app = await runAppRoute([rc], 'LoopNegative');
+    const cov = computeCoverage(opentype.parse(app.ttf), pageChars(0));
+    const chars = pageChars(0);
+    expect(cov.missing).toEqual([chars[3], chars[10]]);
+    expect(cov.covered).toHaveLength(45);
+  });
 });

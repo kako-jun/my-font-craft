@@ -14,6 +14,7 @@ import {
   type CanvasLike,
   type SpecimenFont,
 } from '../../src/lib/render/specimen';
+import { buildFontDeterministic } from '../synthetic/pipeline';
 import { DEV_SEEDS, HOLDOUT_SEED_NAMES, holdoutSeeds, seedFromName } from '../synthetic/seeds';
 
 function square(unicode: number): VectorGlyph {
@@ -72,6 +73,43 @@ describe('試し刷り描画', () => {
     const canvas = renderSpecimen(font, { createCanvas: make, gridChars: ['あ', 'い'] });
     expect(canvas.width).toBe(1000);
     expect(canvas.height).toBeGreaterThan(300);
+  });
+});
+
+/** 欠けた字の赤枠（#d40000）の画素数 */
+function redPixels(c: Png): number {
+  const ctx = c.getContext('2d')!;
+  const d = ctx.getImageData(0, 0, c.width, c.height).data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i] > 180 && d[i + 1] < 60 && d[i + 2] < 60) n++;
+  return n;
+}
+
+describe('欠けた字の赤枠（一覧・文章それぞれ）', () => {
+  it('全字一覧: 欠けがあれば赤枠が出て、無ければ出ない', async () => {
+    const full = await tinyFont([0x3042, 0x3044, 0x3046]);
+    const part = await tinyFont([0x3042, 0x3044]);
+    const opts = { createCanvas: make, gridChars: ['あ', 'い', 'う'], texts: [] };
+    expect(redPixels(renderSpecimen(full, opts))).toBe(0);
+    expect(redPixels(renderSpecimen(part, opts))).toBeGreaterThan(100);
+  });
+
+  it('文章: 欠けがあれば赤枠が出て、無ければ出ない', async () => {
+    const full = await tinyFont([0x3042, 0x3046]);
+    const part = await tinyFont([0x3042]);
+    const opts = { createCanvas: make, texts: [{ label: 't', text: 'あう' }] };
+    expect(redPixels(renderSpecimen(full, opts))).toBe(0);
+    expect(redPixels(renderSpecimen(part, opts))).toBeGreaterThan(100);
+  });
+});
+
+describe('TTF のバイト列の決定論', () => {
+  it('buildFontDeterministic は同じグリフから同じバイト列を作り、Date を元に戻す', async () => {
+    const before = Date.prototype.getTime;
+    const a = await buildFontDeterministic({ familyName: 'T', glyphs: [square(0x3042)] });
+    const b = await buildFontDeterministic({ familyName: 'T', glyphs: [square(0x3042)] });
+    expect(sha(Buffer.from(a))).toBe(sha(Buffer.from(b)));
+    expect(Date.prototype.getTime).toBe(before);
   });
 });
 
