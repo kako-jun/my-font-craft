@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as L from '../../src/lib/template/layout';
 import {
   COLS,
   ROWS,
@@ -113,5 +116,51 @@ describe('layout: skipped cell', () => {
     expect(gridToCharIndex(6, 3)).toBe(26);
     // Last cell (11, 3) is linear 47, after skip = 46
     expect(gridToCharIndex(11, 3)).toBe(46);
+  });
+});
+
+describe('layout: TS と Rust の定数が一致する (#142)', () => {
+  // 二重管理されている定数（テンプレ描画 = TS、切り出し・em 変換 = Rust）の drift 検知。
+  // Rust 側の `pub const NAME: f64 = 数値;`（数値リテラル）を読み、TS 側の値と比べる。
+  const rust = fs.readFileSync(path.join(__dirname, '../../cli/src/layout.rs'), 'utf8');
+  const rustConst = (name: string): number => {
+    const m = rust.match(new RegExp(`pub const ${name}: (?:f64|usize) = (-?[0-9.]+);`));
+    expect(m, `cli/src/layout.rs に ${name} が数値リテラルで無い`).not.toBeNull();
+    return Number(m![1]);
+  };
+  const same: Record<string, number> = {
+    CELL_SIZE: L.CELL_SIZE,
+    UNUSED_HEIGHT: L.UNUSED_HEIGHT,
+    CELL_GAP: L.CELL_GAP,
+    SAMPLE_WIDTH: L.SAMPLE_WIDTH,
+    COL_WIDTH: L.COL_WIDTH,
+    ROW_HEIGHT: L.ROW_HEIGHT,
+    BODY_START_X: L.BODY_START_X,
+    BODY_START_Y: L.BODY_START_Y,
+    FRAME_LINE_WIDTH: L.FRAME_LINE_WIDTH,
+    CELL_CROP_MARGIN: L.CELL_CROP_MARGIN,
+    EMBOX_BOTTOM_Y: L.EMBOX_BOTTOM_Y,
+    UNITS_PER_EM: L.UNITS_PER_EM,
+    TICK_LENGTH: L.TICK_LENGTH,
+    TICK_LINE_WIDTH: L.TICK_LINE_WIDTH,
+    COLS: L.COLS,
+    ROWS: L.ROWS,
+    SKIPPED_ROW: L.SKIPPED_ROW,
+    SKIPPED_COL: L.SKIPPED_COL,
+  };
+  for (const [name, tsValue] of Object.entries(same)) {
+    it(`${name} は Rust と同じ値`, () => {
+      expect(tsValue).toBe(rustConst(name));
+    });
+  }
+
+  it('ベースライン目盛りの高さ（TS BASELINE_TICK_OFFSET と Rust BASELINE_TICK_OFFSET_MM）は式が同じ', () => {
+    const rustOffset =
+      (-rustConst('EMBOX_BOTTOM_Y') * (rustConst('CELL_SIZE') - rustConst('FRAME_LINE_WIDTH'))) /
+      rustConst('UNITS_PER_EM');
+    expect(L.BASELINE_TICK_OFFSET).toBeCloseTo(rustOffset, 12);
+    expect(rust).toMatch(
+      /BASELINE_TICK_OFFSET_MM: f64 = -EMBOX_BOTTOM_Y \* GLYPH_BOX_SIZE \/ UNITS_PER_EM;/,
+    );
   });
 });
