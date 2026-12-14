@@ -126,9 +126,7 @@ export default function Upload(props: Props) {
   );
 
   // 除外一覧のうち、戻すとフォントにある字（読み込んだ既存フォント等）を置き換える字があるか
-  const unusedReplacesExisting = createMemo(() =>
-    unusedExcluded().some(replacesExistingGlyph),
-  );
+  const unusedReplacesExisting = createMemo(() => unusedExcluded().some(replacesExistingGlyph));
 
   function addMessage(msg: ProcessMessage) {
     setMessages((prev) => [...prev, msg]);
@@ -591,7 +589,8 @@ export default function Upload(props: Props) {
               <Show when={unusedReplacesExisting()}>
                 {' '}
                 <span class="unused-note">
-                  すでにフォントにある字は、戻すとこの字に<span class="unused-note__nowrap">置き換わります。</span>
+                  すでにフォントにある字は、戻すとこの字に
+                  <span class="unused-note__nowrap">置き換わります。</span>
                 </span>
               </Show>
             </p>
