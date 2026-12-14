@@ -1871,6 +1871,211 @@ mod image_ops_tests {
         assert_eq!(find_grid_line_x(&img, 200, 200, 30), Some(195));
     }
 
+    fn gray_page(w: u32, h: u32) -> GrayImage {
+        GrayImage::from_pixel(w, h, image::Luma([255u8]))
+    }
+
+    #[test]
+    fn find_grid_line_x_rejects_scattered_noise_and_short_marks() {
+        // ごま塩ノイズが複数・隣り合う列に散らばっても罫線とみなさない
+        let mut img = gray_page(400, 400);
+        for (x, y) in [(190, 198), (191, 200), (192, 202), (205, 199), (206, 201), (210, 203)] {
+            img.put_pixel(x, y, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&img, 200, 200, 30), None);
+
+        // 縦に短い線（手書きの点・短い縦線。GRID_LINE_HALF_RUN_PX の窓に対して 9 割未満）も罫線ではない
+        let mut short = gray_page(400, 400);
+        for y in 185..215 {
+            short.put_pixel(195, y, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&short, 200, 200, 30), None);
+
+        // 横線は縦罫線ではない
+        let mut horiz = gray_page(400, 400);
+        for x in 100..300 {
+            horiz.put_pixel(x, 200, image::Luma([0u8]));
+        }
+        assert_eq!(find_grid_line_x(&horiz, 200, 200, 30), None);
+    }
+
+    #[test]
+    fn find_grid_line_x_run_threshold_boundary_and_noise_beside_line() {
+        // 本物の罫線に 1 割未満の欠け（かすれ）があっても検出する。窓は y±40 の 81 画素、
+        // 9 割 = 72.9 → 黒 73 画素以上で罫線
+        let mut ok = gray_page(400, 400);
+        for y in 100..=300 {
+            ok.put_pixel(195, y, image::Luma([0u8]));
+        }
+        for y in 205..213 {
+            ok.put_pixel(195, y, image::Luma([255u8])); // 8 画素欠け → 黒 73
+        }
+        assert_eq!(find_grid_line_x(&ok, 200, 200, 30), Some(195));
+
+        let mut ng = gray_page(400, 400);
+        for y in 100..=300 {
+            ng.put_pixel(195, y, image::Luma([0u8]));
+        }
+        for y in 205..214 {
+            ng.put_pixel(195, y, image::Luma([255u8])); // 9 画素欠け → 黒 72
+        }
+        assert_eq!(find_grid_line_x(&ng, 200, 200, 30), None);
+
+        // 罫線の近くに別のノイズがあっても、期待位置に近い本物の罫線を選ぶ
+        let mut mixed = gray_page(400, 400);
+        for y in 100..300 {
+            mixed.put_pixel(203, y, image::Luma([0u8]));
+        }
+        mixed.put_pixel(200, 200, image::Luma([0u8])); // 期待位置ちょうどのノイズ
+        assert_eq!(find_grid_line_x(&mixed, 200, 200, 30), Some(203));
+    }
+
+    #[test]
+    fn process_result_json_has_no_legacy_fields() {
+        // WASM へ渡す JSON に、旧テンプレ（シアン・チェック欄）のフィールドが残っていない（#142）。
+        // 全キーの集合で固定するので、新しいフィールドを足すときはここも意図して更新する
+        let cell = ProcessedCell {
+            row: 0,
+            col: 0,
+            char_index: Some(0),
+            is_empty: false,
+            adopted: false,
+            excluded_by_unused: true,
+            cell_index: 0,
+            image_data: vec![],
+            width: 0,
+            height: 0,
+            paths: vec![],
+            quality: cell::CellQuality::empty(),
+        };
+        let result = ProcessResult {
+            page_number: Some(1),
+            total_pages: Some(1),
+            char_selection: None,
+            qr_chars: None,
+            cells: vec![cell],
+            corrected_image: vec![],
+            corrected_width: 0,
+            corrected_height: 0,
+        };
+        let v = serde_json::to_value(&result).expect("serialize");
+        let mut top: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        top.sort();
+        assert_eq!(
+            top,
+            vec![
+                "cells",
+                "char_selection",
+                "corrected_height",
+                "corrected_image",
+                "corrected_width",
+                "page_number",
+                "qr_chars",
+                "total_pages"
+            ]
+        );
+        let c = v["cells"][0].as_object().unwrap();
+        assert_eq!(c.get("excluded_by_unused"), Some(&serde_json::json!(true)));
+        let all = v.to_string();
+        for legacy in ["cyan", "checked", "check_mark", "sample_detected"] {
+            assert!(!all.contains(legacy), "旧フィールド {legacy} が JSON に残っている");
+        }
+    }
+
+    #[test]
+    fn rendered_template_is_achromatic() {
+        // テンプレ v4 は完全モノクロ: 描画結果の全画素が R==G==B（シアン等の色が混じらない）
+        let path = std::env::temp_dir().join("mfc-test-v4-achromatic.png");
+        crate::template::generate_template(&path, true).expect("テンプレート生成");
+        let img = image::open(&path).expect("テンプレート読込").into_rgba8();
+        let _ = std::fs::remove_file(&path);
+        let chromatic = img
+            .pixels()
+            .filter(|p| !(p[0] == p[1] && p[1] == p[2]))
+            .count();
+        assert_eq!(chromatic, 0, "無彩色でない画素がある");
+    }
+
+    /// 黒の連なりの中心を返す。(v は走査線の位置、range は走査範囲、at は固定座標)
+    fn black_run_center(
+        img: &RgbaImage,
+        horizontal_scan: bool,
+        at: u32,
+        range: std::ops::Range<u32>,
+    ) -> f64 {
+        let mut first = None;
+        let mut last = 0u32;
+        for v in range {
+            let p = if horizontal_scan { img.get_pixel(v, at) } else { img.get_pixel(at, v) };
+            if p[0] < 64 {
+                first.get_or_insert(v);
+                last = v;
+            }
+        }
+        let first = first.expect("目盛りが見つからない");
+        (first as f64 + last as f64 + 1.0) / 2.0 // 画素の外縁基準の中心
+    }
+
+    fn em_bbox(paths: &[Vec<PathCommand>]) -> (f64, f64, f64, f64) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in paths {
+            for c in p {
+                if let PathCommand::MoveTo { x, y } | PathCommand::LineTo { x, y } = c {
+                    x0 = x0.min(*x);
+                    x1 = x1.max(*x);
+                    y0 = y0.min(*y);
+                    y1 = y1.max(*y);
+                }
+            }
+        }
+        (x0, y0, x1, y1)
+    }
+
+    #[test]
+    fn ticks_on_rendered_template_map_to_em_baseline_and_center() {
+        // 実 DPI・実テンプレ描画で、目盛りの高さに乗せた字が y=0、センター目盛りの位置が x=500 に写る。
+        // 目盛りの位置は描画済み画像から実測する（template.rs と vectorizer.rs の定数が食い違うと落ちる）
+        let path = std::env::temp_dir().join("mfc-test-v4-ticks.png");
+        crate::template::generate_template(&path, false).expect("テンプレート生成");
+        let mut img = image::open(&path).expect("テンプレート読込").into_rgba8();
+        let _ = std::fs::remove_file(&path);
+
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let half = layout::FRAME_LINE_WIDTH / 2.0;
+        let frame_left = layout::mm_to_px(mm_x - half).round() as u32;
+        let frame_top = layout::mm_to_px(mm_y - half).round() as u32;
+        let frame_bottom = layout::mm_to_px(mm_y + layout::CELL_SIZE + half).round() as u32;
+        let frame_right = layout::mm_to_px(mm_x + layout::CELL_SIZE + half).round() as u32;
+
+        // ベースライン目盛り: 枠の左外 2px の列を縦に走査して黒の連なりを探す
+        let baseline_y = black_run_center(&img, false, frame_left - 3, frame_top + 20..frame_bottom - 3);
+        // センター目盛り: 枠の上外 2px の行を横に走査
+        let center_x = black_run_center(&img, true, frame_top - 3, frame_left + 20..frame_right - 20);
+
+        // 目盛りの高さ・位置に乗せた矩形（英字の x-height 相当・幅 80px）を描く
+        let (crop_x, crop_y) = (
+            layout::mm_to_px(mm_x + layout::CELL_CROP_MARGIN).round() as u32,
+            layout::mm_to_px(mm_y + layout::CELL_CROP_MARGIN).round() as u32,
+        );
+        let bottom = baseline_y.round() as u32;
+        let cx = center_x.round() as u32;
+        for y in bottom - 90..bottom {
+            for x in cx - 40..cx + 40 {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+        assert!(crop_x < cx && crop_y < bottom);
+
+        let raw = cell::extract_cell_image_raw(&img, 0, 0, 0);
+        let (binary, _q) = vectorizer::binarize_with_quality(&raw);
+        let paths = vectorizer::vectorize_binary(&binary, raw.width(), raw.height());
+        assert!(!paths.is_empty());
+        let (min_x, min_y, max_x, _max_y) = em_bbox(&paths);
+        assert!(min_y.abs() <= 8.0, "ベースライン目盛りに乗せた字の下端が y=0 に写らない: {min_y}");
+        let mid_x = (min_x + max_x) / 2.0;
+        assert!((mid_x - 500.0).abs() <= 8.0, "センター目盛りの位置が x=500 に写らない: {mid_x}");
+    }
+
     #[test]
     fn erase_grid_lines_luminance_boundary_at_150() {
         // 枠線の帯を跨ぐストローク保護の ±1 境界: 輝度149 は保護、150 ちょうどは塗られる
