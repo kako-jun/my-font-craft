@@ -13,6 +13,7 @@
     "deploy": "wrangler pages deploy dist",
     "test": "vitest run",
     "test:watch": "vitest",
+    "loop": "npx tsx tests/synthetic/loop.ts",
     "test:synthetic-matrix": "npx tsx tests/synthetic/matrix.ts",
     "test:generate-fixtures": "npx tsx tests/fixtures/generate-mock-scans.ts",
     "lint": "eslint src",
