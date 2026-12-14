@@ -2,15 +2,16 @@
 use image::{RgbaImage, Rgba};
 use serde::{Serialize, Deserialize};
 use crate::layout;
+use crate::frame::{self, CellFrame};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 /// セルの字あり判定で、crop の外周から無視する幅の比率（片側）。
-/// crop は黒枠の内側のほぼ全体（13.4mm）で、黒枠の内側全体が字の領域になる（#142）。
-/// 枠の消し残しが写りやすい外周 5%（約 0.67mm）だけを字の有無の判定から外し、中央の約 12mm 四方
-/// （黒枠内側の約 80%）で数える。crop は黒枠の内縁より 0.6mm 内側から始まるので、枠の内縁から
-/// 約 1.3mm の内側までが判定に入る。枠いっぱいに書くので、枠の隅に小さく書く「、」などが
+/// crop は黒枠の内側のほぼ全体（14.2mm）で、黒枠の内側全体が字の領域になる（#142）。
+/// 枠の消し残しが写りやすい外周 5%（約 0.67mm）だけを字の有無の判定から外し、中央の約 12.8mm 四方
+/// （黒枠内側の約 88%）で数える。crop は黒枠の内縁より 0.2mm 内側から始まるので、枠の内縁から
+/// 約 0.9mm の内側までが判定に入る。枠いっぱいに書くので、枠の隅に小さく書く「、」などが
 /// 字なしに落ちないよう、外周は 5% だけに留める
 const INK_REGION_MARGIN_RATIO: f64 = 0.05;
 
@@ -60,12 +61,15 @@ fn analyze_slot(
     cell_idx: usize,
     paper_luma: f64,
 ) -> SlotResult {
-    let cell_img = extract_cell_image_raw(img, row, col, cell_idx);
+    // 黒枠の4辺にセルごとに吸着し、字の領域と「使わない」欄の判定領域を枠に追従させる（#143）
+    let frame = frame::locate(img, row, col, cell_idx);
+    let cell_img = crop_cell(img, row, col, cell_idx, &frame);
     let black_ratio = measure_inner_black_ratio(&cell_img, INK_REGION_MARGIN_RATIO);
     let is_empty = black_ratio < 0.02;
 
     let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_idx);
-    let unused_ratio = measure_unused_box_ratio(img, mm_x, mm_y + layout::CELL_SIZE, paper_luma);
+    let unused_ratio =
+        measure_unused_box_ratio(img, &frame, mm_x, mm_y + layout::CELL_SIZE, paper_luma);
     let unused_mark = unused_ratio >= layout::UNUSED_INK_AREA_MIN;
 
     log!(
@@ -267,16 +271,30 @@ pub fn extract_and_judge_in_memory(img: &RgbaImage) -> Result<Vec<CharResult>, S
 
 /// セル画像を切り出して返す（生RGBA、ベクター化前の内部処理用）
 ///
-/// マージンは layout::CELL_CROP_MARGIN（公称の枠位置から内側 0.8mm。黒枠の内側のほぼ全体）。
+/// セルごとに黒枠の4辺を検出して吸着し（frame.rs, #143）、枠の内側を切り出す。
+/// マージンは layout::CELL_CROP_MARGIN（公称の枠位置＝線の中心から内側。線の内縁より少し内側）。
 /// この crop の物理寸法（CELL_CROP_SIZE 四方）が vectorizer.rs のセル→em 固定変換の前提なので、
 /// 変更は必ず layout の定数を通すこと。
 pub fn extract_cell_image_raw(img: &RgbaImage, row: usize, col: usize, cell_index: usize) -> RgbaImage {
-    let crop_size_px = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
+    let frame = frame::locate(img, row, col, cell_index);
+    crop_cell(img, row, col, cell_index, &frame)
+}
 
+/// 検出済みの枠に沿って crop する。出力の各画素は、公称の crop 位置を枠の4隅へ写した先を
+/// 双線形補間で読む（枠が公称どおりなら元画像の画素そのまま）
+fn crop_cell(img: &RgbaImage, row: usize, col: usize, cell_index: usize, frame: &CellFrame) -> RgbaImage {
+    let crop_size_px = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
     let (mm_x, mm_y) = layout::get_cell_position(row, col, cell_index);
-    let crop_px_x = layout::mm_to_px(mm_x + layout::CELL_CROP_MARGIN).round() as u32;
-    let crop_px_y = layout::mm_to_px(mm_y + layout::CELL_CROP_MARGIN).round() as u32;
-    crop_region(img, crop_px_x, crop_px_y, crop_size_px, crop_size_px)
+    let x0 = layout::mm_to_px(mm_x + layout::CELL_CROP_MARGIN).round();
+    let y0 = layout::mm_to_px(mm_y + layout::CELL_CROP_MARGIN).round();
+    let mut out = RgbaImage::new(crop_size_px, crop_size_px);
+    for j in 0..crop_size_px {
+        for i in 0..crop_size_px {
+            let (sx, sy) = frame.map(x0 + i as f64 + 0.5, y0 + j as f64 + 0.5);
+            out.put_pixel(i, j, Rgba(frame::sample_bilinear(img, sx, sy)));
+        }
+    }
+    out
 }
 
 /// セル画像を切り出して二値化済み（白背景+黒ストローク）RGBA として返す
@@ -355,27 +373,32 @@ fn estimate_paper_luma(img: &RgbaImage) -> f64 {
 /// 欄（公称位置 x_mm, y_mm、幅 CELL_SIZE × 高さ UNUSED_HEIGHT、枠線の中心）の内側を
 /// UNUSED_INNER_MARGIN_MM だけ内寄せした領域で、紙の白に対する相対濃度
 /// `(paper_luma - 輝度) / paper_luma` が UNUSED_INK_DENSITY_MIN 以上の画素の割合を返す。
-/// 形は問わない（線・点・塗り何でもよい）
-fn measure_unused_box_ratio(img: &RgbaImage, x_mm: f64, y_mm: f64, paper_luma: f64) -> f64 {
+/// 領域は検出した枠（`frame`）に追従する（#143）。形は問わない（線・点・塗り何でもよい）
+fn measure_unused_box_ratio(
+    img: &RgbaImage,
+    frame: &CellFrame,
+    x_mm: f64,
+    y_mm: f64,
+    paper_luma: f64,
+) -> f64 {
     let m = layout::UNUSED_INNER_MARGIN_MM;
     let x0 = layout::mm_to_px(x_mm + m).round() as u32;
     let y0 = layout::mm_to_px(y_mm + m).round() as u32;
     let x1 = layout::mm_to_px(x_mm + layout::CELL_SIZE - m).round() as u32;
     let y1 = layout::mm_to_px(y_mm + layout::UNUSED_HEIGHT - m).round() as u32;
-    unused_region_ratio(img, x0, y0, x1, y1, paper_luma)
+    unused_region_ratio(img, frame, x0, y0, x1, y1, paper_luma)
 }
 
-/// 領域 [x0,x1) × [y0,y1) の書き込み画素の面積比（画像外は数えない）
+/// 公称座標の領域 [x0,x1) × [y0,y1) を枠に追従させて読み、書き込み画素の面積比を返す（画像外は数えない）
 fn unused_region_ratio(
     img: &RgbaImage,
+    frame: &CellFrame,
     x0: u32,
     y0: u32,
     x1: u32,
     y1: u32,
     paper_luma: f64,
 ) -> f64 {
-    let x1 = x1.min(img.width());
-    let y1 = y1.min(img.height());
     if x0 >= x1 || y0 >= y1 || paper_luma <= 0.0 {
         return 0.0;
     }
@@ -383,7 +406,12 @@ fn unused_region_ratio(
     let mut total = 0u64;
     for y in y0..y1 {
         for x in x0..x1 {
-            let p = img.get_pixel(x, y);
+            let (sx, sy) = frame.map(x as f64 + 0.5, y as f64 + 0.5);
+            let (sx, sy) = (sx.floor(), sy.floor());
+            if sx < 0.0 || sy < 0.0 || sx >= img.width() as f64 || sy >= img.height() as f64 {
+                continue;
+            }
+            let p = img.get_pixel(sx as u32, sy as u32);
             let lum = (p[0] as f64 * 0.299 + p[1] as f64 * 0.587 + p[2] as f64 * 0.114)
                 .min(paper_luma);
             let density = (paper_luma - lum) / paper_luma;
@@ -392,6 +420,9 @@ fn unused_region_ratio(
             }
             total += 1;
         }
+    }
+    if total == 0 {
+        return 0.0;
     }
     ink as f64 / total as f64
 }
@@ -961,23 +992,6 @@ fn rect_sum(integral: &[i64], w: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> i64
     br + tl - top - left
 }
 
-/// 領域切り出し
-fn crop_region(img: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
-    let mut out = RgbaImage::new(w, h);
-    for dy in 0..h {
-        for dx in 0..w {
-            let sx = x + dx;
-            let sy = y + dy;
-            if sx < img.width() && sy < img.height() {
-                out.put_pixel(dx, dy, *img.get_pixel(sx, sy));
-            } else {
-                out.put_pixel(dx, dy, Rgba([255, 255, 255, 255]));
-            }
-        }
-    }
-    out
-}
-
 // ── モルフォロジカル処理 ──
 
 /// 3×3カーネルのErosion（収縮）: 近傍に白(255)があれば白にする
@@ -1331,7 +1345,7 @@ mod tests {
     #[test]
     fn unused_ratio_is_zero_for_blank_paper() {
         let img = paper_image(240);
-        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 240.0), 0.0);
+        assert_eq!(unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 10, 10, 110, 40, 240.0), 0.0);
     }
 
     #[test]
@@ -1339,7 +1353,7 @@ mod tests {
         // 紙の白 240 に対して輝度 220（相対濃度 約0.08）のムラは書き込みとみなさない
         let mut img = paper_image(240);
         paint(&mut img, 10, 10, 110, 40, 220);
-        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 240.0), 0.0);
+        assert_eq!(unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 10, 10, 110, 40, 240.0), 0.0);
     }
 
     #[test]
@@ -1347,9 +1361,9 @@ mod tests {
         // 紙の白 200: 相対濃度 0.25 になる輝度は 150
         let mut img = paper_image(200);
         paint(&mut img, 10, 10, 110, 40, 150); // 相対濃度 0.25 ちょうど → 書き込み
-        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 200.0), 1.0);
+        assert_eq!(unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 10, 10, 110, 40, 200.0), 1.0);
         paint(&mut img, 10, 10, 110, 40, 151); // 0.245 → 書き込みなし
-        assert_eq!(unused_region_ratio(&img, 10, 10, 110, 40, 200.0), 0.0);
+        assert_eq!(unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 10, 10, 110, 40, 200.0), 0.0);
     }
 
     #[test]
@@ -1357,7 +1371,7 @@ mod tests {
         // 形は問わない: 縦線でも点でも、面積比だけで決まる
         let mut img = paper_image(240);
         paint(&mut img, 50, 10, 53, 40, 30); // 3×30 の縦線 = 90px / (100*30=3000px) = 3%
-        let ratio = unused_region_ratio(&img, 10, 10, 110, 40, 240.0);
+        let ratio = unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 10, 10, 110, 40, 240.0);
         assert!((ratio - 0.03).abs() < 1e-9, "ratio={ratio}");
         assert!(ratio >= layout::UNUSED_INK_AREA_MIN);
     }
@@ -1367,15 +1381,15 @@ mod tests {
         // 面積比が下限未満の点ノイズ（2×5 = 10px / 3000px ≒ 0.3%）は書き込みとみなさない
         let mut img = paper_image(240);
         paint(&mut img, 50, 10, 52, 15, 30);
-        let ratio = unused_region_ratio(&img, 10, 10, 110, 40, 240.0);
+        let ratio = unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 10, 10, 110, 40, 240.0);
         assert!(ratio < layout::UNUSED_INK_AREA_MIN, "ratio={ratio}");
     }
 
     #[test]
     fn unused_ratio_empty_region_is_zero() {
         let img = paper_image(240);
-        assert_eq!(unused_region_ratio(&img, 50, 50, 50, 60, 240.0), 0.0);
-        assert_eq!(unused_region_ratio(&img, 0, 0, 10, 10, 0.0), 0.0);
+        assert_eq!(unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 50, 50, 50, 60, 240.0), 0.0);
+        assert_eq!(unused_region_ratio(&img, &CellFrame::nominal(0, 0, 0), 0, 0, 10, 10, 0.0), 0.0);
     }
 
     // ── 「使わない」欄の判定: 実際の欄の座標で測る境界値・形・ずれ（#142 テスト観点） ──
@@ -1400,7 +1414,8 @@ mod tests {
 
     fn measure_page(img: &RgbaImage, paper: f64) -> f64 {
         let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
-        measure_unused_box_ratio(img, mm_x, mm_y + layout::CELL_SIZE, paper)
+        let frame = frame::locate(img, 0, 0, 0);
+        measure_unused_box_ratio(img, &frame, mm_x, mm_y + layout::CELL_SIZE, paper)
     }
 
     #[test]
@@ -1573,7 +1588,7 @@ mod tests {
 
     #[test]
     fn ink_region_excludes_outer_5_percent_band() {
-        // 切り出し 158px 四方。外周 5%（8px）の帯だけにある黒（枠の写り込み想定）は字ありにしない
+        // 切り出し 168px 四方。外周 5%（8px）の帯だけにある黒（枠の写り込み想定）は字ありにしない
         let size = layout::mm_to_px(layout::CELL_CROP_SIZE).round() as u32;
         let band = (size as f64 * INK_REGION_MARGIN_RATIO).round() as u32;
         let mut img = make_uniform_image(size, size, Rgba([255, 255, 255, 255]));
@@ -2399,5 +2414,132 @@ mod tests {
         // 空画像で空Vec
         let result = median_filter_3x3(&[], 0, 0);
         assert!(result.is_empty(), "空画像は空Vecを返すべき");
+    }
+
+    // ── 黒枠への吸着（#143） ──
+
+    use crate::frame::tests::{draw_frames, page as frame_page};
+
+    /// 公称の字の領域（crop）の中央に、一辺 4mm の黒い四角（字の代わり）を描く。
+    /// 枠が (dx,dy) px ずれているなら、字も同じだけずれている
+    fn draw_glyph_block(img: &mut RgbaImage, dx: i32, dy: i32) {
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let cx = layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as i32 + dx;
+        let cy = layout::mm_to_px(mm_y + layout::CELL_SIZE / 2.0).round() as i32 + dy;
+        let h = layout::mm_to_px(2.0).round() as i32;
+        for y in (cy - h)..(cy + h) {
+            for x in (cx - h)..(cx + h) {
+                img.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+
+    fn black_bbox(img: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        let mut any = false;
+        for (x, y, p) in img.enumerate_pixels() {
+            if p[0] < 128 {
+                any = true;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+        any.then_some((x0, y0, x1, y1))
+    }
+
+    #[test]
+    fn crop_follows_frame_and_contains_no_frame_line() {
+        // 枠が 1mm（約 12px）ずれていても、crop の中に枠線は写らず、字は同じ位置（crop 中央）に来る
+        for (dx, dy) in [(0, 0), (12, -10), (-12, 12), (9, 9)] {
+            let mut img = frame_page();
+            draw_frames(&mut img, dx as f64, dy as f64, 0.0);
+            draw_glyph_block(&mut img, dx, dy);
+            let crop = extract_cell_image_raw(&img, 0, 0, 0);
+            let (x0, y0, x1, y1) = black_bbox(&crop).expect("字が写る");
+            let n = crop.width();
+            // 黒いのは字だけ（枠線が写っていれば bbox は crop の縁に届く）
+            assert!(x0 > 10 && y0 > 10 && x1 < n - 10 && y1 < n - 10, "枠が写り込んだ ({dx},{dy}): {x0},{y0},{x1},{y1} / {n}");
+            // 字の中心は crop の中心から 1px 以内（吸着で位置が合う）
+            let cx = (x0 + x1) as f64 / 2.0;
+            let cy = (y0 + y1) as f64 / 2.0;
+            assert!((cx - n as f64 / 2.0).abs() <= 2.0 && (cy - n as f64 / 2.0).abs() <= 2.0, "字がずれた ({dx},{dy}): ({cx},{cy}) / {n}");
+        }
+    }
+
+    #[test]
+    fn crop_keeps_glyph_at_outer_edge_of_frame() {
+        // 枠の内縁ぎりぎりまで書いた字（外周）が、枠が 1mm ずれていても切れない
+        let mut img = frame_page();
+        draw_frames(&mut img, 11.0, 11.0, 0.0);
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        // 枠の内縁（公称 +0.2mm）の 0.1mm 内側から 2mm 角
+        let x0 = layout::mm_to_px(mm_x + 0.3).round() as u32 + 11;
+        let y0 = layout::mm_to_px(mm_y + 0.3).round() as u32 + 11;
+        let side = layout::mm_to_px(2.0).round() as u32;
+        paint(&mut img, x0, y0, x0 + side, y0 + side, 0);
+        let crop = extract_cell_image_raw(&img, 0, 0, 0);
+        // 左上隅の字は crop の左上寄り（枠の内縁から 0.1mm 内側 = crop 内で約 1px 内側）にあり、欠けない
+        let (bx0, by0, bx1, by1) = black_bbox(&crop).expect("外周の字が写る");
+        assert!(bx0 <= 3 && by0 <= 3, "外周の字が切れた: {bx0},{by0}");
+        assert!(bx1 - bx0 + 1 >= side - 2 && by1 - by0 + 1 >= side - 2, "字が欠けた: {bx0},{by0},{bx1},{by1}");
+    }
+
+    #[test]
+    fn unused_box_follows_frame_shifted_one_mm_diagonally() {
+        // 全体補正の残差 1mm（斜め）で欄の枠が動いても、吸着して枠線を書き込みと誤判定しない
+        // （内寄せ 0.7mm の頃は約 0.5mm が限界だった）
+        for (dx, dy) in [(12.0, 12.0), (-12.0, -12.0), (12.0, -12.0), (-12.0, 12.0)] {
+            let mut img = frame_page();
+            draw_frames(&mut img, dx, dy, 0.0);
+            let ratio = measure_page(&img, 255.0);
+            assert!(ratio < layout::UNUSED_INK_AREA_MIN, "({dx},{dy}) ratio={ratio:.4}");
+        }
+    }
+
+    #[test]
+    fn unused_box_mark_still_detected_when_frame_shifted() {
+        // 枠がずれていても、欄の中の本物の書き込み（横線）は書き込みとして読める
+        let mut img = frame_page();
+        draw_frames(&mut img, 10.0, 10.0, 0.0);
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let yc = layout::mm_to_px(mm_y + layout::CELL_SIZE + layout::UNUSED_HEIGHT / 2.0).round() as u32 + 10;
+        let x0 = layout::mm_to_px(mm_x + 1.5).round() as u32 + 10;
+        let x1 = layout::mm_to_px(mm_x + layout::CELL_SIZE - 1.5).round() as u32 + 10;
+        paint(&mut img, x0, yc, x1, yc + 4, 0);
+        let ratio = measure_page(&img, 255.0);
+        assert!(ratio >= layout::UNUSED_INK_AREA_MIN, "ratio={ratio:.4}");
+    }
+
+    #[test]
+    fn frame_fragment_does_not_become_glyph_but_orthogonal_stroke_stays() {
+        // 枠の残り（枠に沿う細い線）は、吸着後の crop ではセルの縁に出る。品質ゲートが落とす。
+        // 枠に直交して縁へ届く本物の線（字の払い）は残る
+        let mut img = frame_page();
+        draw_frames(&mut img, 8.0, -9.0, 0.0);
+        let (mm_x, mm_y) = layout::get_cell_position(0, 0, 0);
+        let sx = layout::mm_to_px(mm_x + layout::CELL_SIZE / 2.0).round() as u32 + 8;
+        let top = layout::mm_to_px(mm_y + 0.2).round() as u32 - 9; // 枠の内縁から縦に下りる線
+        let bottom = layout::mm_to_px(mm_y + 10.0).round() as u32 - 9;
+        // 太さ 14px・長さ約 10mm の縦画（上辺から下りる。品質ゲートの「はみ出した字の保護」
+        // 面積比 4% 以上を満たす太い画。細く短い切れ端はゲートが落とす）
+        paint(&mut img, sx, top, sx + 14, bottom, 0);
+        let crop = extract_cell_image_raw(&img, 0, 0, 0);
+        let (bin, _q) = crate::vectorizer::binarize_with_quality(&crop);
+        let black = bin.iter().filter(|&&v| v == 0).count();
+        assert!(black > 200, "直交して縁に届く縦画が残る: black={black}");
+        // 左右の縁（外周 2px）に枠線は残らない
+        let w = crop.width() as usize;
+        let h = crop.height() as usize;
+        let mut edge_black = 0;
+        for y in 0..h {
+            for x in [0usize, 1, w - 2, w - 1] {
+                if bin[y * w + x] == 0 {
+                    edge_black += 1;
+                }
+            }
+        }
+        assert_eq!(edge_black, 0, "左右の縁に枠の切れ端が残った");
     }
 }

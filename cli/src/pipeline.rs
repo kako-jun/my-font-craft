@@ -1717,7 +1717,7 @@ const GRID_LINE_HALF_RUN_PX: u32 = 40;
 ///
 /// 以前は黒画素が1つあれば罫線とみなしていたため、ごま塩ノイズ1点で偽の罫線を拾い、
 /// 偽の微小回転（数 px のズレ）を掛けていた。テンプレ v4（#142）は切り出し余白が
-/// 狭い（0.8mm）ため、その数 px のズレが枠の写り込みになって表に出た。
+/// 狭い（当時 0.8mm）ため、その数 px のズレが枠の写り込みになって表に出た。
 fn is_vertical_line_pixel(binary: &GrayImage, x: u32, y: u32) -> bool {
     let y0 = y.saturating_sub(GRID_LINE_HALF_RUN_PX);
     let y1 = (y + GRID_LINE_HALF_RUN_PX).min(binary.height().saturating_sub(1));

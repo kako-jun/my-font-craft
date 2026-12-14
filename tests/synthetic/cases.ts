@@ -7,6 +7,8 @@
  * - unusedSweep: 「使わない」欄の閾値実測用（線の太さ・長さ・濃さを振る）。
  */
 
+import { UNUSED_HEIGHT } from '../../src/lib/template/layout';
+import { UNUSED_INNER_MARGIN_MM } from './render';
 import {
   DEGRADE_IDS,
   type CaseSpec,
@@ -15,6 +17,9 @@ import {
   type SourceId,
   type UnusedMarkSpec,
 } from './spec';
+
+/** 欄の判定領域（内寄せ後）の高さ mm。欄の高さいっぱいに引いた縦線の長さ（内寄せを変えたら追従する） */
+const UNUSED_REGION_HEIGHT_MM = UNUSED_HEIGHT - UNUSED_INNER_MARGIN_MM * 2;
 
 /** 全ケース共通の基準シード */
 export const BASE_SEED = 0x141;
@@ -107,8 +112,22 @@ export function representativeCases(): CaseSpec[] {
     // 「使わない」欄: 幅0.5mmの縦線（確実に印と読まれる）と、濃さ0.2の線（理想条件で面積比0% = 空欄）の対比
     mk('rep-unused', 'print', 'black-pen', [], {
       unused: [
-        { charIdx: 0, cellIdx: 0, shape: 'vline', widthMm: 0.5, lengthMm: 1.6, density: 1 },
-        { charIdx: 2, cellIdx: 0, shape: 'vline', widthMm: 0.5, lengthMm: 1.6, density: 0.2 },
+        {
+          charIdx: 0,
+          cellIdx: 0,
+          shape: 'vline',
+          widthMm: 0.5,
+          lengthMm: UNUSED_REGION_HEIGHT_MM,
+          density: 1,
+        },
+        {
+          charIdx: 2,
+          cellIdx: 0,
+          shape: 'vline',
+          widthMm: 0.5,
+          lengthMm: UNUSED_REGION_HEIGHT_MM,
+          density: 0.2,
+        },
       ],
     }),
   ];
@@ -117,7 +136,7 @@ export function representativeCases(): CaseSpec[] {
 /** 「使わない」欄の閾値実測。1 ページ内の文字インデックスごとに 1 つの書き込みを割り当てる */
 export function unusedSweepMarks(): { label: string; mark: UnusedMarkSpec }[] {
   const out: { label: string; mark: Omit<UnusedMarkSpec, 'charIdx' | 'cellIdx'> }[] = [];
-  const full = 1.6; // 欄の判定領域（内寄せ後）の高さ mm
+  const full = UNUSED_REGION_HEIGHT_MM;
   for (const w of [0.2, 0.3, 0.4, 0.5, 0.8, 1.0]) {
     out.push({
       label: `縦線 幅${w}mm 長${full}mm 濃1.0`,

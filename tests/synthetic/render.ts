@@ -34,7 +34,7 @@ const { width: PAGE_W, height: PAGE_H, mmToPx: px } = PAGE_CANVAS;
 const GLYPH_PAD_MM = 2;
 
 /** 「使わない」欄の判定領域の内寄せ（cli/src/layout.rs UNUSED_INNER_MARGIN_MM と同じ。測定用） */
-export const UNUSED_INNER_MARGIN_MM = 0.7;
+export const UNUSED_INNER_MARGIN_MM = 0.5;
 /** 濃度のしきい値・面積のしきい値（cli/src/layout.rs と同じ。測定用の複製。変更提案は docs へ） */
 export const UNUSED_INK_DENSITY_MIN = 0.25;
 export const UNUSED_INK_AREA_MIN = 0.03;
