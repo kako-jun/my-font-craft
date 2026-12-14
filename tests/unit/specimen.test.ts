@@ -14,7 +14,7 @@ import {
   type CanvasLike,
   type SpecimenFont,
 } from '../../src/lib/render/specimen';
-import { buildFontDeterministic } from '../synthetic/pipeline';
+import { buildFontDeterministic, FIXED_TIME_MS } from '../synthetic/pipeline';
 import { DEV_SEEDS, HOLDOUT_SEED_NAMES, holdoutSeeds, seedFromName } from '../synthetic/seeds';
 
 function square(unicode: number): VectorGlyph {
@@ -110,6 +110,11 @@ describe('TTF のバイト列の決定論', () => {
     const b = await buildFontDeterministic({ familyName: 'T', glyphs: [square(0x3042)] });
     expect(sha(Buffer.from(a))).toBe(sha(Buffer.from(b)));
     expect(Date.prototype.getTime).toBe(before);
+    // 時刻が固定されていること自体を直接確かめる（同じ秒内に2回作れば固定が無くても一致しうるため）
+    const head = opentype.parse(a).tables.head as { created: number; modified: number };
+    const expected = FIXED_TIME_MS / 1000; // opentype.js は読み込み時に Unix 秒へ戻す
+    expect(head.modified).toBe(expected);
+    expect(head.created).toBe(expected);
   });
 });
 

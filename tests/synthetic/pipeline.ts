@@ -36,7 +36,7 @@ export async function quiet<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** head の created/modified に入れる固定時刻（2026-01-01 00:00:00 UTC の Unix 秒 × 1000） */
-const FIXED_TIME_MS = Date.UTC(2026, 0, 1);
+export const FIXED_TIME_MS = Date.UTC(2026, 0, 1);
 
 /**
  * buildFont を、TTF のバイト列が決定論になるよう時刻を固定して呼ぶ。
