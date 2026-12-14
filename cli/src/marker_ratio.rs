@@ -163,7 +163,7 @@ fn scan_rows(binary: &GrayImage, kind: Kind) -> Vec<Hit> {
     hits
 }
 
-/// 隣り合う行のヒットを束ねる
+/// 隣り合う行のヒットを束ねる。既存の束を末尾から線形に探す（ヒット数は桁違いに少なく、検証用なので索引は持たない）
 fn cluster(hits: &[Hit]) -> Vec<Hit> {
     struct C {
         sx: f64,
@@ -288,7 +288,7 @@ fn verify(binary: &GrayImage, hit: Hit, kind: Kind) -> Option<Candidate> {
         if kind != Kind::Ring {
             // 全方向の外縁の半径がそろっているか（円か。正方形は斜めで 1.41 倍。傾いた円は 1.2 倍まで許す）
             // 外れ値（ほこり・文字の食い込み）に引きずられないよう、10〜90 パーセンタイルで比べる
-            all_outer.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            all_outer.sort_by(|a, b| a.total_cmp(b));
             if all_outer.is_empty() {
                 return None;
             }
@@ -333,7 +333,7 @@ fn verify(binary: &GrayImage, hit: Hit, kind: Kind) -> Option<Candidate> {
 /// 近い同種の候補を 1 つにまとめる
 fn dedup(mut cs: Vec<Candidate>) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
-    cs.sort_by(|a, b| b.size.partial_cmp(&a.size).unwrap());
+    cs.sort_by(|a, b| b.size.total_cmp(&a.size));
     for c in cs {
         if out
             .iter()
@@ -431,8 +431,7 @@ fn score_quad(o: &Candidate, c: &Candidate, tri: [&Candidate; 3], tl: (f64, f64)
     let mut pts: Vec<&Candidate> = tri.to_vec();
     pts.sort_by(|a, b| {
         dist(tl, (b.cx, b.cy))
-            .partial_cmp(&dist(tl, (a.cx, a.cy)))
-            .unwrap()
+            .total_cmp(&dist(tl, (a.cx, a.cy)))
     });
     let br = pts[0];
     let (a, b) = (pts[1], pts[2]);
@@ -576,6 +575,104 @@ mod tests {
             }
         }
         assert!(find_candidates(&img, Kind::Target).is_empty());
+    }
+
+    fn put_disk(img: &mut GrayImage, cx: f64, cy: f64, r: f64, v: u8) {
+        for y in (cy - r - 1.0) as i32..=(cy + r + 1.0) as i32 {
+            for x in (cx - r - 1.0) as i32..=(cx + r + 1.0) as i32 {
+                if x >= 0
+                    && y >= 0
+                    && (x as f64 - cx).hypot(y as f64 - cy) <= r
+                    && (x as u32) < img.width()
+                    && (y as u32) < img.height()
+                {
+                    img.put_pixel(x as u32, y as u32, Luma([v]));
+                }
+            }
+        }
+    }
+
+    /// 外縁に黒い突起（ほこり・文字の食い込み）が数本の走査線にだけ付いても検出される。
+    /// 10〜90 パーセンタイルを max/min にすると、外縁の半径の比が 1.2 を超えて落ちる
+    #[test]
+    fn outer_outliers_do_not_break_detection() {
+        let mut img = GrayImage::from_pixel(1000, 400, Luma([255]));
+        draw_target(&mut img, 200.0, 200.0, 10.0, false);
+        // 3 方向（30°・105°・202.5°。放射走査の 7.5° 刻みに合わせる）の外縁に、半径 36〜50 の細い突起（幅 3px 前後）。
+        // 外れ値は 48 本中 3 本なので 10〜90 パーセンタイルでは無視できる（max/min だと比が 1.6 になる）
+        for deg in [30.0f64, 105.0, 202.5] {
+            let a = deg.to_radians();
+            for k in 360..500 {
+                let r = k as f64 / 10.0;
+                put_disk(&mut img, 200.0 + r * a.cos(), 200.0 + r * a.sin(), 1.5, 0);
+            }
+        }
+        // 散らした黒点（外側の白地）
+        for (x, y) in [(120.0, 120.0), (290.0, 150.0), (250.0, 300.0), (150.0, 280.0)] {
+            put_disk(&mut img, x, y, 2.0, 0);
+        }
+        let t = find_candidates(&img, Kind::Target);
+        assert_eq!(t.len(), 1, "{t:?}");
+    }
+
+    /// 外縁が 1.5 倍に伸びた全周のゆがみ（円でない）は落ちる
+    #[test]
+    fn non_circular_outer_edge_is_rejected() {
+        let mut img = GrayImage::from_pixel(1000, 400, Luma([255]));
+        draw_target(&mut img, 200.0, 200.0, 10.0, false);
+        // 上下に黒い帯を足して外縁を縦に 1.5 倍にする（広い範囲の方向で半径が増える）
+        for y in 165..235 {
+            for x in 182..218 {
+                img.put_pixel(x, y, Luma([0]));
+            }
+        }
+        for y in 150..250 {
+            for x in 190..210 {
+                img.put_pixel(x, y, Luma([0]));
+            }
+        }
+        assert!(find_candidates(&img, Kind::Target).is_empty());
+    }
+
+    /// 中心の精緻化: 画素の格子に乗らない中心でも 1px 以内
+    #[test]
+    fn center_refinement_is_accurate() {
+        for (cx, cy) in [(200.4, 200.6), (199.7, 201.3), (200.0, 199.5)] {
+            let mut img = GrayImage::from_pixel(1000, 400, Luma([255]));
+            draw_target(&mut img, cx, cy, 10.0, false);
+            let t = find_candidates(&img, Kind::Target);
+            assert_eq!(t.len(), 1);
+            assert!(dist((t[0].cx, t[0].cy), (cx, cy)) < 1.0, "{t:?} 真値=({cx},{cy})");
+        }
+    }
+
+    /// 中心の精緻化そのもの: 約 3px（斜め）ずれた初期値から、1px 以内の中心に収束する
+    #[test]
+    fn verify_pulls_a_displaced_start_to_the_true_center() {
+        let mut img = GrayImage::from_pixel(1000, 400, Luma([255]));
+        draw_target(&mut img, 200.0, 200.0, 10.0, false);
+        let c = verify(&img, Hit { cx: 202.0, cy: 198.0, t: 70.0 }, Kind::Target)
+            .expect("ずれていても同心円として検証できる");
+        assert!(dist((c.cx, c.cy), (200.0, 200.0)) < 1.0, "{c:?}");
+    }
+
+    /// 旧マーカー（細い輪）: 見つかり、中心の誤差が 1px 以内。正方形の枠は落ちる
+    #[test]
+    fn ring_is_found_and_square_frame_is_rejected() {
+        let mut img = GrayImage::from_pixel(1000, 400, Luma([255]));
+        put_disk(&mut img, 150.3, 200.4, 50.0, 0);
+        put_disk(&mut img, 150.3, 200.4, 46.0, 255);
+        // 正方形の枠（一辺 100・線幅 4）
+        for y in 150..250 {
+            for x in 350..450 {
+                if x < 354 || x >= 446 || y < 154 || y >= 246 {
+                    img.put_pixel(x, y, Luma([0]));
+                }
+            }
+        }
+        let r = detect_rings(&img);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(dist((r[0].cx, r[0].cy), (150.3, 200.4)) < 1.0, "{r:?}");
     }
 
     #[test]
