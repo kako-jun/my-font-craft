@@ -306,7 +306,7 @@ export async function processImages(
     const totalCells = wasmResult.cells.length;
     const adoptedCellCount = wasmResult.cells.filter((c) => c.adopted).length;
     const emptyCellCount = wasmResult.cells.filter((c) => c.is_empty).length;
-    const excludedCellCount = wasmResult.cells.filter((c) => c.excluded_by_unused === true).length;
+    const excludedCellCount = wasmResult.cells.filter((c) => c.excluded_by_unused).length;
     // 品質ゲート（#110）で要確認になった採用セル数。採用されていないセルの
     // 残渣除去はグリフに影響しないため、採用セルだけを数える
     const reviewCellCount = wasmResult.cells.filter(
@@ -335,7 +335,7 @@ export async function processImages(
       // 後のページで同じ字が採用されたら、前のページの除外は古い情報なので消す（後勝ち）
       if (adoptedCells.length > 0) unusedExcluded.delete(unicode);
       const excludedCells = cells.filter(
-        (c) => c.excluded_by_unused === true && c.paths && c.paths.length > 0,
+        (c) => c.excluded_by_unused && c.paths && c.paths.length > 0,
       );
       // 一覧に載せるのは「採用された候補が1つもない字」（＝実際にフォントから欠ける字）だけ。
       // 左のマスが採用され右のマスだけ「使わない」の字は採用済みなので載せない

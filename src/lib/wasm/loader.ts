@@ -86,9 +86,9 @@ export interface WasmProcessedCell {
   /**
    * 「使わない」印で除外された（字はあるが「使わない」欄に書き込みがある）。
    * 黙って欠字にせず、レビュー画面で一覧して戻せるようにする。
-   * 除外セルにも paths が入る。optional なのは stale wasm（旧ビルド）対策
+   * 除外セルにも paths が入る
    */
-  excluded_by_unused?: boolean;
+  excluded_by_unused: boolean;
   cell_index: number;
   image_data: number[]; // RGBA raw bytes（二値化済み: 白背景+黒ストローク）
   width: number;
