@@ -199,7 +199,12 @@ export type DegradeId =
   | 'wood'
   | 'mono-print'
   | 'scanner'
-  | 'dust';
+  | 'dust'
+  // 紙の配置（#157）。ラダーの段 2 には入れない（DEGRADE_IDS 外）。段 7 の追加ケースだけが使う
+  | 'rot10'
+  | 'rot20'
+  | 'rot30'
+  | 'small-paper';
 
 export const DEGRADE_IDS: DegradeId[] = [
   'perspective',
@@ -227,6 +232,10 @@ export const DEGRADE_LABELS: Record<DegradeId, string> = {
   'mono-print': 'モノクロ印刷',
   scanner: 'スキャナ風（歪みなし）',
   dust: 'ほこり（小さな黒点を散らす）',
+  rot10: '紙を面内で 10° 回す（木目背景・縮小）',
+  rot20: '紙を面内で 20° 回す（木目背景・縮小）',
+  rot30: '紙を面内で 30° 回す（木目背景・縮小）',
+  'small-paper': '紙が枠いっぱいに写らない（枠の約 80%・軽い回転・木目背景）',
 };
 
 /**

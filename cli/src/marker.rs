@@ -562,7 +562,255 @@ fn combo_score(
     score
 }
 
-/// 四隅マーカーを検出する。25%マージン領域を探索
+// ── 紙の四角形の検出（#157） ──
+
+/// 紙の検出に使う縮小画像の長辺（px）。長辺 4624px の写真で 1px ≈ 0.6mm になる
+const PAPER_DETECT_LONG_SIDE: u32 = 640;
+/// 紙の明るさの下限（明るさの 95 パーセンタイルに対する比）。紙が画面の 5% 以上を占めれば
+/// 95 パーセンタイルは紙の明るさになる。影・グラデーションで暗くなった紙も拾うよう 0.7 と緩め
+const PAPER_LUMA_RATIO: f64 = 0.7;
+/// 紙の彩度の上限（(max-min)/max）。木目の机（茶色）は 0.3 以上、紙は照明の色かぶりでも 0.2 以下
+const PAPER_SATURATION_MAX: f64 = 0.22;
+/// 紙らしさの範囲: 画像に占める四角形の面積比
+const PAPER_AREA_RATIO_MIN: f64 = 0.2;
+const PAPER_AREA_RATIO_MAX: f64 = 0.97;
+/// 四角形の中の「紙の画素」（無彩色）の割合の下限（紙の外の机・木目が食い込んだ不定形を除く）
+const PAPER_FILL_RATIO_MIN: f64 = 0.8;
+/// 四角形の長辺/短辺（A4 は 1.414。透視・向きに余裕を持たせる）
+const PAPER_ASPECT_MIN: f64 = 1.15;
+const PAPER_ASPECT_MAX: f64 = 1.9;
+/// 候補が紙の四角形の内側にあるとみなす許容（マーカー径に対する割合。外側へ）
+const PAPER_INSIDE_TOLERANCE_RATIO: f64 = 0.25;
+
+/// 紙の四角形（画像上の 4 隅。位置で TL/TR/BL/BR と呼ぶ。紙の向きではない）
+#[derive(Debug, Clone, Copy)]
+pub struct PaperQuad {
+    pub tl: (f64, f64),
+    pub tr: (f64, f64),
+    pub bl: (f64, f64),
+    pub br: (f64, f64),
+}
+
+impl PaperQuad {
+    /// 点 (x, y) が四角形の内側にあるか。`tol` px までは外側も許す。凸な四角形が前提で、
+    /// 退化（面積 0）なら常に false。通常は detect_paper_quad の面積・縦横比の検査を通ったものだけが渡る
+    pub fn contains(&self, x: f64, y: f64, tol: f64) -> bool {
+        let pts = [self.tl, self.tr, self.br, self.bl];
+        // 重心を基準に、各辺について点が重心と同じ側（許容つき）にあるかで判定する
+        let cx = (self.tl.0 + self.tr.0 + self.bl.0 + self.br.0) / 4.0;
+        let cy = (self.tl.1 + self.tr.1 + self.bl.1 + self.br.1) / 4.0;
+        for i in 0..4 {
+            let (ax, ay) = pts[i];
+            let (bx, by) = pts[(i + 1) % 4];
+            let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt().max(1e-9);
+            let side = |px: f64, py: f64| ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / len;
+            let c = side(cx, cy);
+            // 退化した四角形（重心が辺の上）では内側が定まらないので、安全側に false
+            if c.abs() < 1e-9 {
+                return false;
+            }
+            if side(x, y) * c.signum() < -tol {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn area(&self) -> f64 {
+        let p = [self.tl, self.tr, self.br, self.bl];
+        let mut a = 0.0;
+        for i in 0..4 {
+            let (x0, y0) = p[i];
+            let (x1, y1) = p[(i + 1) % 4];
+            a += x0 * y1 - x1 * y0;
+        }
+        a.abs() / 2.0
+    }
+
+    /// 1mm あたりの px。長辺を用紙の長辺、短辺を用紙の短辺とみなして出した平均
+    fn px_per_mm(&self) -> f64 {
+        let d = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        let horiz = (d(self.tl, self.tr) + d(self.bl, self.br)) / 2.0;
+        let vert = (d(self.tl, self.bl) + d(self.tr, self.br)) / 2.0;
+        let (long, short) = (horiz.max(vert), horiz.min(vert));
+        (long / layout::PAGE_HEIGHT + short / layout::PAGE_WIDTH) / 2.0
+    }
+
+    /// 長辺/短辺（対辺の平均で測る）
+    fn aspect(&self) -> f64 {
+        let d = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        let horiz = (d(self.tl, self.tr) + d(self.bl, self.br)) / 2.0;
+        let vert = (d(self.tl, self.bl) + d(self.tr, self.br)) / 2.0;
+        horiz.max(vert) / horiz.min(vert).max(1e-9)
+    }
+}
+
+/// 紙（明るく彩度の低い最大の連結領域）の四角形を検出する。紙と判断できないときは None
+/// （白い机で紙とつながる・紙が画面に収まらない・四角形の形が紙らしくない等）。
+/// 呼び出し側は None のとき従来の固定窓に戻る。
+pub fn detect_paper_quad(rgba: &RgbaImage) -> Option<PaperQuad> {
+    let (w, h) = (rgba.width(), rgba.height());
+    if w < 8 || h < 8 {
+        return None;
+    }
+    let f = (w.max(h) / PAPER_DETECT_LONG_SIDE).max(1);
+    let (sw, sh) = ((w / f) as usize, (h / f) as usize);
+    if sw < 8 || sh < 8 {
+        return None;
+    }
+
+    // 箱平均で縮小し、明るさ・彩度を出す
+    let mut luma = vec![0u8; sw * sh];
+    let mut sat = vec![0f32; sw * sh];
+    let raw = rgba.as_raw();
+    for sy in 0..sh {
+        for sx in 0..sw {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for dy in 0..f as usize {
+                for dx in 0..f as usize {
+                    let o = (((sy * f as usize + dy) * w as usize) + sx * f as usize + dx) * 4;
+                    r += raw[o] as u32;
+                    g += raw[o + 1] as u32;
+                    b += raw[o + 2] as u32;
+                }
+            }
+            let n = (f * f) as f32;
+            let (r, g, b) = (r as f32 / n, g as f32 / n, b as f32 / n);
+            let mx = r.max(g).max(b);
+            let mn = r.min(g).min(b);
+            let i = sy * sw + sx;
+            luma[i] = (0.299 * r + 0.587 * g + 0.114 * b).round() as u8;
+            sat[i] = if mx > 1.0 { (mx - mn) / mx } else { 0.0 };
+        }
+    }
+
+    // 明るさの 95 パーセンタイル（紙の明るさ）
+    let mut hist = [0usize; 256];
+    for &l in &luma {
+        hist[l as usize] += 1;
+    }
+    let target = (luma.len() as f64 * 0.95) as usize;
+    let mut acc = 0usize;
+    let mut p95 = 255usize;
+    for (v, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc >= target {
+            p95 = v;
+            break;
+        }
+    }
+    let luma_min = (p95 as f64 * PAPER_LUMA_RATIO) as u8;
+    let mask: Vec<bool> = (0..sw * sh)
+        .map(|i| luma[i] >= luma_min && (sat[i] as f64) <= PAPER_SATURATION_MAX)
+        .collect();
+
+    // 最大の連結成分（4 連結）を探し、その位置で最も端に寄った 4 点を取る
+    let mut label = vec![0u32; sw * sh];
+    let mut best: Option<(usize, usize)> = None; // (seed, 画素数)
+    let mut next_label = 0u32;
+    let mut stack: Vec<usize> = Vec::new();
+    for seed in 0..sw * sh {
+        if !mask[seed] || label[seed] != 0 {
+            continue;
+        }
+        next_label += 1;
+        let mut count = 0usize;
+        label[seed] = next_label;
+        stack.push(seed);
+        while let Some(i) = stack.pop() {
+            count += 1;
+            let (x, y) = (i % sw, i / sw);
+            let mut push = |j: usize| {
+                if mask[j] && label[j] == 0 {
+                    label[j] = next_label;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                push(i - 1);
+            }
+            if x + 1 < sw {
+                push(i + 1);
+            }
+            if y > 0 {
+                push(i - sw);
+            }
+            if y + 1 < sh {
+                push(i + sw);
+            }
+        }
+        if best.map_or(true, |(_, c)| count > c) {
+            best = Some((seed, count));
+        }
+    }
+    let (seed, _count) = best?;
+    let best_label = label[seed];
+
+    // 位置で最も隅に寄った画素: TL = x+y 最小、BR = x+y 最大、TR = x-y 最大、BL = x-y 最小
+    let mut tl = (f64::MAX, (0usize, 0usize));
+    let mut br = (f64::MIN, (0usize, 0usize));
+    let mut tr = (f64::MIN, (0usize, 0usize));
+    let mut bl = (f64::MAX, (0usize, 0usize));
+    for (i, &l) in label.iter().enumerate() {
+        if l != best_label {
+            continue;
+        }
+        let (x, y) = (i % sw, i / sw);
+        let (s, d) = ((x + y) as f64, x as f64 - y as f64);
+        if s < tl.0 {
+            tl = (s, (x, y));
+        }
+        if s > br.0 {
+            br = (s, (x, y));
+        }
+        if d > tr.0 {
+            tr = (d, (x, y));
+        }
+        if d < bl.0 {
+            bl = (d, (x, y));
+        }
+    }
+    // 縮小画像の画素 (x, y) → 元画像の画素の中心
+    let up = |(x, y): (usize, usize)| {
+        ((x as f64 + 0.5) * f as f64 - 0.5, (y as f64 + 0.5) * f as f64 - 0.5)
+    };
+    let q = PaperQuad { tl: up(tl.1), tr: up(tr.1), bl: up(bl.1), br: up(br.1) };
+
+    // 紙らしさの検査
+    let image_area = (sw * f as usize) as f64 * (sh * f as usize) as f64;
+    let area_ratio = q.area() / image_area;
+    // 四角形の中の「紙の画素」の割合。インク・グレーバー・文字は暗いが彩度が低い（無彩色）ので、
+    // 明るさを問わず彩度だけで数える（明るさで数えると、字の多いページで充填率が下がる）。
+    // 紙の外の木目は有彩色なので、四角形に木目が食い込んでいれば下がる。
+    let (mut inside, mut achromatic) = (0usize, 0usize);
+    for sy in 0..sh {
+        for sx in 0..sw {
+            let (px, py) = ((sx as f64 + 0.5) * f as f64, (sy as f64 + 0.5) * f as f64);
+            if q.contains(px, py, 0.0) {
+                inside += 1;
+                if (sat[sy * sw + sx] as f64) <= PAPER_SATURATION_MAX {
+                    achromatic += 1;
+                }
+            }
+        }
+    }
+    let fill = achromatic as f64 / inside.max(1) as f64;
+    let aspect = q.aspect();
+    log!(
+        "  紙の四角形: TL({:.0},{:.0}) TR({:.0},{:.0}) BL({:.0},{:.0}) BR({:.0},{:.0}) 面積比={area_ratio:.2} 充填率={fill:.2} 縦横比={aspect:.2}",
+        q.tl.0, q.tl.1, q.tr.0, q.tr.1, q.bl.0, q.bl.1, q.br.0, q.br.1
+    );
+    if !(PAPER_AREA_RATIO_MIN..=PAPER_AREA_RATIO_MAX).contains(&area_ratio)
+        || fill < PAPER_FILL_RATIO_MIN
+        || !(PAPER_ASPECT_MIN..=PAPER_ASPECT_MAX).contains(&aspect)
+    {
+        log!("  紙の四角形は紙らしくないため使わない");
+        return None;
+    }
+    Some(q)
+}
+
+/// 四隅マーカーを検出する。画像の各隅の 25% マージン領域を探索（紙の位置を使わない従来の窓）。
 /// ブロブの面積・形状でフィルタし、隅ごとに上位 K 件を候補化。
 /// 各候補を形状ゲート（#115）＋紙白アニュラスゲート（#132）で足切りし、
 /// 生き残った候補の全組み合わせをクアッド幾何ゲート＋スコアリングで評価して最良を採用する。
@@ -573,18 +821,96 @@ pub fn detect_markers(
     gray: &GrayImage,
     center_hint: Option<&DetectedMarker>,
 ) -> Result<[DetectedMarker; 4], String> {
+    detect_markers_in_windows(binary, gray, center_hint, &fixed_windows(binary), None)
+}
+
+/// 紙の四角形を使って四隅マーカーを検出する（#157）。
+/// `paper` があれば、探索窓を紙の各隅付近（隅から内側 30mm 四方）に絞る。候補は紙の四角形の内側に限る。紙が無い、または紙基準の窓で検出できなかったときは、
+/// 従来の固定窓（`detect_markers`）に戻る。紙基準の窓が成功しても、マーカーの形状・ゲート・スコアは同じ。
+pub fn detect_markers_with_paper(
+    binary: &GrayImage,
+    gray: &GrayImage,
+    center_hint: Option<&DetectedMarker>,
+    paper: Option<&PaperQuad>,
+) -> Result<[DetectedMarker; 4], String> {
+    if let Some(q) = paper {
+        let windows = paper_windows(binary, q);
+        match detect_markers_in_windows(binary, gray, center_hint, &windows, Some(q)) {
+            Ok(m) => return Ok(m),
+            Err(e) => log!("  紙基準の窓で検出できず、固定窓に戻します（{e}）"),
+        }
+    }
+    detect_markers_in_windows(binary, gray, center_hint, &fixed_windows(binary), None)
+}
+
+/// 探索窓（隅の名前・窓の矩形・窓の基準とする隅の点）
+struct SearchWindow {
+    name: &'static str,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    corner: (f64, f64),
+}
+
+/// 探索窓の一辺の画像に対する割合
+const WINDOW_RATIO: f64 = 0.25;
+
+/// 従来の固定窓: 画像の各隅から 25%
+fn fixed_windows(binary: &GrayImage) -> [SearchWindow; 4] {
     let w = binary.width();
     let h = binary.height();
-    let margin_x = (w as f64 * 0.25) as u32;
-    let margin_y = (h as f64 * 0.25) as u32;
+    let mx = (w as f64 * WINDOW_RATIO) as u32;
+    let my = (h as f64 * WINDOW_RATIO) as u32;
+    let (wf, hf) = (w as f64, h as f64);
+    [
+        SearchWindow { name: "TopLeft", x0: 0, y0: 0, x1: mx, y1: my, corner: (0.0, 0.0) },
+        SearchWindow { name: "TopRight", x0: w - mx, y0: 0, x1: w, y1: my, corner: (wf, 0.0) },
+        SearchWindow { name: "BottomLeft", x0: 0, y0: h - my, x1: mx, y1: h, corner: (0.0, hf) },
+        SearchWindow { name: "BottomRight", x0: w - mx, y0: h - my, x1: w, y1: h, corner: (wf, hf) },
+    ]
+}
 
-    let regions = [
-        ("TopLeft", 0, 0, margin_x, margin_y),
-        ("TopRight", w - margin_x, 0, w, margin_y),
-        ("BottomLeft", 0, h - margin_y, margin_x, h),
-        ("BottomRight", w - margin_x, h - margin_y, w, h),
-    ];
+/// 紙基準の窓: 紙の四角形の各隅から内側へ PAPER_WINDOW_INWARD_MM、外側へ PAPER_WINDOW_OUTWARD_MM の
+/// 正方形（画像の軸に平行）。マーカーは紙の隅から (7mm, 7mm) にあり、本文の枠・グレーバーは隅から 28mm 以上
+/// 内側なので、「隅付近」に絞ることで本文の枠や罫線を候補から外す。mm→px は紙の四角形の辺の長さから出す。
+fn paper_windows(binary: &GrayImage, q: &PaperQuad) -> [SearchWindow; 4] {
+    let (w, h) = (binary.width() as f64, binary.height() as f64);
+    let pxmm = q.px_per_mm();
+    let inward = PAPER_WINDOW_INWARD_MM * pxmm;
+    let outward = PAPER_WINDOW_OUTWARD_MM * pxmm;
+    // 隅 (px, py) から、水平方向 sx・垂直方向 sy（+1 = 右/下が紙の内側）に窓を置く
+    let mk = |name: &'static str, (px, py): (f64, f64), sx: f64, sy: f64| {
+        let span = |p: f64, s: f64, max: f64| {
+            let (a, b) = if s > 0.0 { (p - outward, p + inward) } else { (p - inward, p + outward) };
+            let (a, b) = (a.clamp(0.0, max) as u32, b.clamp(0.0, max) as u32);
+            (a, b.max(a + 1).min(max as u32))
+        };
+        let (x0, x1) = span(px, sx, w);
+        let (y0, y1) = span(py, sy, h);
+        SearchWindow { name, x0, y0, x1, y1, corner: (px, py) }
+    };
+    [
+        mk("TopLeft", q.tl, 1.0, 1.0),
+        mk("TopRight", q.tr, -1.0, 1.0),
+        mk("BottomLeft", q.bl, 1.0, -1.0),
+        mk("BottomRight", q.br, -1.0, -1.0),
+    ]
+}
 
+/// 紙基準の窓の大きさ（mm）。内側: マーカー中心（7mm）＋半径（4mm）＋回転・推定誤差の余裕
+const PAPER_WINDOW_INWARD_MM: f64 = 30.0;
+/// 紙基準の窓の、紙の隅から外側への余裕（mm。紙の隅の推定誤差・カール用）
+const PAPER_WINDOW_OUTWARD_MM: f64 = 5.0;
+
+/// 探索窓を与えて四隅マーカーを検出する本体。`paper` があれば、候補の中心が紙の四角形の内側にあることを要求する。
+fn detect_markers_in_windows(
+    binary: &GrayImage,
+    gray: &GrayImage,
+    center_hint: Option<&DetectedMarker>,
+    windows: &[SearchWindow; 4],
+    paper: Option<&PaperQuad>,
+) -> Result<[DetectedMarker; 4], String> {
     let marker_px = layout::mm_to_px(layout::MARKER_SIZE).round();
     // 塗りつぶし円の期待面積（px²）
     let expected_filled_area = std::f64::consts::PI * (marker_px / 2.0).powi(2);
@@ -595,18 +921,12 @@ pub fn detect_markers(
     let annulus_inner = (marker_px / 2.0) * ANNULUS_INNER_RATIO;
     let annulus_outer = (marker_px / 2.0) * ANNULUS_OUTER_RATIO;
 
-    let corner_points: [(f64, f64); 4] = [
-        (0.0, 0.0),
-        (w as f64, 0.0),
-        (0.0, h as f64),
-        (w as f64, h as f64),
-    ];
-
     let mut per_corner_candidates: Vec<Vec<CornerCandidate>> = Vec::with_capacity(4);
 
-    for (i, (name, x0, y0, x1, y1)) in regions.iter().enumerate() {
+    for win in windows.iter() {
+        let (name, x0, y0, x1, y1) = (&win.name, &win.x0, &win.y0, &win.x1, &win.y1);
         let blobs = extract_blobs(binary, *x0, *y0, *x1, *y1);
-        let (corner_x, corner_y) = corner_points[i];
+        let (corner_x, corner_y) = win.corner;
 
         // フィルタ: 面積範囲 + アスペクト比（細長いバー・罫線を除外）
         let filtered: Vec<&Blob> = blobs
@@ -700,6 +1020,16 @@ pub fn detect_markers(
             if white_ratio < ANNULUS_WHITE_RATIO_MIN {
                 log!("  {name} 候補{tried}: 紙白ゲート棄却 白比率={white_ratio:.2}（閾値={ANNULUS_WHITE_RATIO_MIN}）");
                 continue;
+            }
+
+            // 紙の内側ゲート（#157）: 紙の四角形が分かっているときは、その外の候補（机の木目・
+            // 紙の外の物）を採用しない。マーカー中心は紙の端から 7mm 内側にあるので、
+            // 紙の隅の推定誤差ぶん（マーカー径の 1/4 = 2mm）だけ外側を許す。
+            if let Some(q) = paper {
+                if !q.contains(bbox_cx, bbox_cy, marker_px * PAPER_INSIDE_TOLERANCE_RATIO) {
+                    log!("  {name} 候補{tried}: 紙の外のため棄却 ({bbox_cx:.0}, {bbox_cy:.0})");
+                    continue;
+                }
             }
 
             // パラボリック補間でサブピクセル精緻化
@@ -2655,5 +2985,191 @@ mod tests {
             err.contains("TopRight") && err.contains("マーカーが検出できませんでした"),
             "err={err}"
         );
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // 紙の四角形と探索窓の追従（#157）
+    // ══════════════════════════════════════════════════════════════
+
+    /// 紙を面内で回した合成写真。紙 = 淡いグレー、机 = 茶色。binary/gray は机を白にした（背景除去後の）0/255。
+    struct PaperScene {
+        rgba: RgbaImage,
+        binary: GrayImage,
+        /// 紙の四隅（画像上の位置で TL/TR/BL/BR）
+        corners: [(f64, f64); 4],
+        /// 四隅マーカーの中心（同じ並び）
+        markers: [(f64, f64); 4],
+        /// 紙の局所座標（中心原点・px）→ 画像座標
+        to_image: Box<dyn Fn(f64, f64) -> (f64, f64)>,
+    }
+
+    fn paper_scene(deg: f64) -> PaperScene {
+        let (w, h) = (3700u32, 4300u32);
+        let px_mm = layout::DPI / 25.4;
+        let (pw, ph) = (layout::PAGE_WIDTH * px_mm, layout::PAGE_HEIGHT * px_mm);
+        let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+        let (sin, cos) = deg.to_radians().sin_cos();
+        let to_image = move |u: f64, v: f64| (cx + u * cos - v * sin, cy + u * sin + v * cos);
+        let mut rgba = RgbaImage::from_pixel(w, h, Rgba([140, 100, 60, 255]));
+        let mut binary = white_image(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f64 - cx, y as f64 - cy);
+                let u = dx * cos + dy * sin;
+                let v = -dx * sin + dy * cos;
+                if u.abs() <= pw / 2.0 && v.abs() <= ph / 2.0 {
+                    rgba.put_pixel(x, y, Rgba([235, 235, 235, 255]));
+                }
+            }
+        }
+        let corner = |su: f64, sv: f64| to_image(su * pw / 2.0, sv * ph / 2.0);
+        let marker = |m: &layout::MarkerDef| {
+            let (mx, my) = layout::marker_center(m);
+            to_image(mx * px_mm - pw / 2.0, my * px_mm - ph / 2.0)
+        };
+        let markers = [
+            marker(&layout::MARKER_TL),
+            marker(&layout::MARKER_TR),
+            marker(&layout::MARKER_BL),
+            marker(&layout::MARKER_BR),
+        ];
+        let r = layout::mm_to_px(layout::MARKER_SIZE).round() / 2.0;
+        for (mx, my) in markers {
+            draw_filled_circle(&mut binary, mx, my, r, 0);
+        }
+        let raw_corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)];
+        // 回した紙の「画像上の位置での」TL/TR/BL/BR に並べ替える（x+y・x-y の極値）
+        let pts = raw_corners;
+        let pick = |f: &dyn Fn(&(f64, f64)) -> f64, max: bool| {
+            let mut best = pts[0];
+            for p in pts {
+                if (max && f(&p) > f(&best)) || (!max && f(&p) < f(&best)) {
+                    best = p;
+                }
+            }
+            best
+        };
+        let corners = [
+            pick(&|p| p.0 + p.1, false),
+            pick(&|p| p.0 - p.1, true),
+            pick(&|p| p.0 - p.1, false),
+            pick(&|p| p.0 + p.1, true),
+        ];
+        let ms = markers;
+        let pickm = |f: &dyn Fn(&(f64, f64)) -> f64, max: bool| {
+            let mut best = ms[0];
+            for p in ms {
+                if (max && f(&p) > f(&best)) || (!max && f(&p) < f(&best)) {
+                    best = p;
+                }
+            }
+            best
+        };
+        let sorted = [
+            pickm(&|p| p.0 + p.1, false),
+            pickm(&|p| p.0 - p.1, true),
+            pickm(&|p| p.0 - p.1, false),
+            pickm(&|p| p.0 + p.1, true),
+        ];
+        PaperScene { rgba, binary, corners, markers: sorted, to_image: Box::new(to_image) }
+    }
+
+    fn near(a: (f64, f64), b: (f64, f64), tol: f64) -> bool {
+        ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() <= tol
+    }
+
+    #[test]
+    fn paper_quad_follows_rotated_paper() {
+        for deg in [0.0, 10.0, 20.0] {
+            let s = paper_scene(deg);
+            let q = detect_paper_quad(&s.rgba).unwrap_or_else(|| panic!("{deg}° で紙を検出できるべき"));
+            // 縮小画像の 1 画素（約 6px）程度の誤差に収まる
+            for (got, want, name) in [
+                (q.tl, s.corners[0], "TL"),
+                (q.tr, s.corners[1], "TR"),
+                (q.bl, s.corners[2], "BL"),
+                (q.br, s.corners[3], "BR"),
+            ] {
+                assert!(near(got, want, 20.0), "{deg}° {name}: got={got:?} want={want:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn paper_quad_none_without_distinct_paper() {
+        // 全面が同じ明るさ（白い机と紙の区別がつかない）→ 紙は検出しない（固定窓へフォールバックさせる）
+        let rgba = RgbaImage::from_pixel(800, 1000, Rgba([240, 240, 240, 255]));
+        assert!(detect_paper_quad(&rgba).is_none());
+        // 木目だけ（紙なし）
+        let wood = RgbaImage::from_pixel(800, 1000, Rgba([140, 100, 60, 255]));
+        assert!(detect_paper_quad(&wood).is_none());
+    }
+
+    #[test]
+    fn paper_quad_contains_tolerance() {
+        let q = PaperQuad { tl: (0.0, 0.0), tr: (100.0, 0.0), bl: (0.0, 200.0), br: (100.0, 200.0) };
+        assert!(q.contains(50.0, 100.0, 0.0));
+        assert!(!q.contains(-5.0, 100.0, 0.0));
+        assert!(q.contains(-5.0, 100.0, 6.0));
+        assert!(!q.contains(50.0, 230.0, 20.0));
+        // 退化（4 点が一直線）は常に false
+        let flat = PaperQuad { tl: (0.0, 0.0), tr: (10.0, 0.0), bl: (20.0, 0.0), br: (30.0, 0.0) };
+        assert!(!flat.contains(15.0, 0.0, 5.0));
+    }
+
+    #[test]
+    fn paper_window_finds_markers_the_fixed_window_misses() {
+        // 紙が 20° 回ると、左上マーカーは画像の左上 25% の窓の外に出る（固定窓では棄却）
+        let s = paper_scene(20.0);
+        let err = detect_markers(&s.binary, &s.binary, None).expect_err("固定窓では TL が窓の外");
+        assert!(err.contains("TopLeft"), "err={err}");
+
+        let q = detect_paper_quad(&s.rgba).expect("紙を検出できるべき");
+        let m = detect_markers_with_paper(&s.binary, &s.binary, None, Some(&q))
+            .expect("紙基準の窓なら 4 隅とも検出できるべき");
+        for (i, name) in ["TL", "TR", "BL", "BR"].iter().enumerate() {
+            assert!(near((m[i].cx, m[i].cy), s.markers[i], 2.0), "{name}: {:?} vs {:?}", (m[i].cx, m[i].cy), s.markers[i]);
+        }
+    }
+
+    #[test]
+    fn paper_window_rejects_blob_outside_paper() {
+        // 左上マーカーが無く、紙の隅の外（机の上）に同じ大きさの黒丸がある。紙の外は採用しない
+        let mut s = paper_scene(20.0);
+        let r = layout::mm_to_px(layout::MARKER_SIZE).round() / 2.0;
+        let (mx, my) = s.markers[0];
+        // 左上マーカー位置を白く戻す
+        draw_filled_circle(&mut s.binary, mx, my, r + 2.0, 255);
+        // 紙の局所座標で左上の隅から外側へ 40px ずらした位置（紙の端より 3.4mm 外）
+        let px_mm = layout::DPI / 25.4;
+        let (pw, ph) = (layout::PAGE_WIDTH * px_mm, layout::PAGE_HEIGHT * px_mm);
+        let (dx, dy) = (s.to_image)(-pw / 2.0 - 40.0, -ph / 2.0 - 40.0);
+        draw_filled_circle(&mut s.binary, dx, dy, r, 0);
+        let q = detect_paper_quad(&s.rgba).expect("紙を検出できるべき");
+        assert!(!q.contains(dx, dy, 0.25 * 2.0 * r), "テストの前提: 黒丸は紙の外");
+        let res = detect_markers_with_paper(&s.binary, &s.binary, None, Some(&q));
+        assert!(res.is_err(), "紙の外の黒丸を左上マーカーとして採用してはいけない: {res:?}");
+    }
+
+    #[test]
+    fn paper_window_falls_back_to_fixed_window() {
+        // 紙の四角形が実際の位置とずれていて紙基準の窓で見つからないときは、固定窓で検出する
+        let (w, h) = (1600u32, 2000u32);
+        let mut img = white_image(w, h);
+        let marker_px = layout::mm_to_px(layout::MARKER_SIZE).round();
+        let pts = [(150.0, 150.0), (1450.0, 150.0), (150.0, 1850.0), (1450.0, 1850.0)];
+        for (x, y) in pts {
+            draw_filled_circle(&mut img, x, y, marker_px / 2.0, 0);
+        }
+        let bogus = PaperQuad { tl: (700.0, 800.0), tr: (900.0, 800.0), bl: (700.0, 1200.0), br: (900.0, 1200.0) };
+        let m = detect_markers_with_paper(&img, &img, None, Some(&bogus)).expect("固定窓に戻って検出できるべき");
+        for (i, p) in pts.iter().enumerate() {
+            assert!(near((m[i].cx, m[i].cy), *p, 2.0), "marker {i}");
+        }
+        // 紙なし（None）は従来どおり
+        let m2 = detect_markers_with_paper(&img, &img, None, None).unwrap();
+        for i in 0..4 {
+            assert!((m[i].cx - m2[i].cx).abs() < 1e-9 && (m[i].cy - m2[i].cy).abs() < 1e-9);
+        }
     }
 }
