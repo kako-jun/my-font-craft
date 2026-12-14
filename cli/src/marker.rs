@@ -802,6 +802,12 @@ fn select_best_combo(
                         (bl.bbox_w, bl.bbox_h),
                         (br.bbox_w, br.bbox_h),
                     ];
+                    if let Err(e) = validate_marker_size_consistency(&quad, &marker_bbox_px) {
+                        if first_quad_err.is_none() {
+                            first_quad_err = Some(e);
+                        }
+                        continue;
+                    }
                     let score = combo_score(&quad, &marker_bbox_px, center_hint);
                     if best.as_ref().map(|(_, s, _)| score < *s).unwrap_or(true) {
                         best = Some((
@@ -1143,6 +1149,45 @@ pub fn validate_marker_quad(markers: &[DetectedMarker; 4]) -> Result<(), String>
         ));
     }
 
+    Ok(())
+}
+
+/// 四隅マーカーのサイズと、組み上がったクアッドの辺長の比が、テンプレートの設計値
+/// （辺長 / MARKER_SIZE）から大きく外れていないかを検証する（#142）。
+///
+/// 欠落時に、グリッドの隅のマス枠（黒枠）が「マーカー候補」として形状ゲートを通り、
+/// それらが作る四角形はアスペクトも対辺比も本物そっくりになる。マス枠は
+/// マーカーの約2倍の大きさで、クアッドの辺はグリッド内に収まって短いため、
+/// 「辺長 / マーカー径」が設計値の 0.4 倍前後（本物は 1.0 倍前後）に落ちる。
+/// この比は撮影解像度・拡大縮小に依らない（辺長もマーカーも同じ倍率で変わる）ので、
+/// 絶対 px の大きさゲートでは弾けないこの偽クアッドを弾ける。
+/// 透視・マージ膨らみ・縮小スキャンに備え、下限 0.4・上限 2.0 倍と広く取る
+/// （偽クアッドは縦が 0.32〜0.34 倍で、縦横どちらかが帯を外れれば棄却する）。
+pub fn validate_marker_size_consistency(
+    quad: &[DetectedMarker; 4],
+    marker_bbox_px: &[(f64, f64); 4],
+) -> Result<(), String> {
+    let dist = |a: &DetectedMarker, b: &DetectedMarker| {
+        ((a.cx - b.cx).powi(2) + (a.cy - b.cy).powi(2)).sqrt()
+    };
+    let mean_w = (dist(&quad[0], &quad[1]) + dist(&quad[2], &quad[3])) / 2.0;
+    let mean_h = (dist(&quad[0], &quad[2]) + dist(&quad[1], &quad[3])) / 2.0;
+    let n = marker_bbox_px.len() as f64;
+    let mean_mw = marker_bbox_px.iter().map(|(w, _)| w).sum::<f64>() / n;
+    let mean_mh = marker_bbox_px.iter().map(|(_, h)| h).sum::<f64>() / n;
+    if mean_mw <= 0.0 || mean_mh <= 0.0 {
+        return Err("四隅マーカーの大きさが不正です（マーカー誤検出の可能性）。".to_string());
+    }
+    let (exp_h, exp_v) = expected_size_ratios();
+    let h_rel = mean_w / mean_mw / exp_h;
+    let v_rel = mean_h / mean_mh / exp_v;
+    const LO: f64 = 0.4;
+    const HI: f64 = 2.0;
+    if !(LO..=HI).contains(&h_rel) || !(LO..=HI).contains(&v_rel) {
+        return Err(format!(
+            "四隅マーカーの配置が不正です（マーカー誤検出の可能性・マーカーの大きさと四隅の間隔が釣り合わない: 横={h_rel:.2} 縦={v_rel:.2}、期待=1.0）。四隅のマーカーが隠れず紙全体が写るように撮影してください。"
+        ));
+    }
     Ok(())
 }
 
@@ -1591,6 +1636,43 @@ mod tests {
             validate_marker_shape("T", 236.4, 150.0, MARKER_PX).is_err(),
             "wr=2.5016 は上限超で棄却されるべき"
         );
+    }
+
+    // --- validate_marker_size_consistency（#142） ---
+
+    fn mk_quad(w: f64, h: f64) -> [DetectedMarker; 4] {
+        let m = |cx: f64, cy: f64| DetectedMarker { cx, cy, area: 0 };
+        [m(100.0, 100.0), m(100.0 + w, 100.0), m(100.0, 100.0 + h), m(100.0 + w, 100.0 + h)]
+    }
+
+    #[test]
+    fn size_consistency_real_markers_pass() {
+        // 本物: 辺長 / マーカー径 が設計値どおり（≈24.75 / ≈35.5）
+        let (eh, ev) = expected_size_ratios();
+        let q = mk_quad(eh * MARKER_PX, ev * MARKER_PX);
+        assert!(validate_marker_size_consistency(&q, &[(MARKER_PX, MARKER_PX); 4]).is_ok());
+    }
+
+    #[test]
+    fn size_consistency_cell_frame_decoy_fails() {
+        // v4 の黒枠マスが作る偽クアッド（実測: 枠 194x229px・隅のマス中心間 1866x2600px）。
+        // 辺長 / 枠径 が設計値の 0.4 倍前後に落ちる
+        let q = mk_quad(1866.0, 2600.0);
+        let err =
+            validate_marker_size_consistency(&q, &[(194.0, 229.0); 4]).unwrap_err();
+        assert!(err.contains("マーカー") && err.contains("釣り合わない"), "err={err}");
+    }
+
+    #[test]
+    fn size_consistency_boundaries() {
+        let (eh, ev) = expected_size_ratios();
+        let bb = [(MARKER_PX, MARKER_PX); 4];
+        // 下限 0.4: 横が 0.39 倍なら棄却、0.41 倍なら通過
+        assert!(validate_marker_size_consistency(&mk_quad(eh * MARKER_PX * 0.39, ev * MARKER_PX), &bb).is_err());
+        assert!(validate_marker_size_consistency(&mk_quad(eh * MARKER_PX * 0.41, ev * MARKER_PX), &bb).is_ok());
+        // 上限 2.0: 縦が 2.05 倍なら棄却、1.95 倍なら通過
+        assert!(validate_marker_size_consistency(&mk_quad(eh * MARKER_PX, ev * MARKER_PX * 2.05), &bb).is_err());
+        assert!(validate_marker_size_consistency(&mk_quad(eh * MARKER_PX, ev * MARKER_PX * 1.95), &bb).is_ok());
     }
 
     // --- validate_marker_quad 境界値（#132・3点法） ---
