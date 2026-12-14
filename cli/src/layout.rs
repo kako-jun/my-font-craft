@@ -34,34 +34,72 @@ pub const ROW_HEIGHT: f64 = 20.0;
 
 // マス
 pub const CELL_SIZE: f64 = 15.0;
-pub const INNER_SIZE: f64 = 10.0;
-pub const CHECK_HEIGHT: f64 = 3.0;
+/// 「使わない」欄の高さ（マスの外枠の直下に隣接する黒枠）
+pub const UNUSED_HEIGHT: f64 = 3.0;
 pub const CELL_GAP: f64 = 2.0;
 pub const SAMPLE_WIDTH: f64 = 10.0;
 
-// ── セル→em 固定変換（#111） ──
+// ── テンプレ v4（#142）: 完全モノクロ・黒枠のみ ──
 
-/// セル切り出しマージン（mm）。外枠からこの幅だけ内側を crop する。
-/// #34: 1mm だと台形補正+TPS 後の残差ズレ（mid-page で 0.5〜1mm）で
-/// 下端に外枠線が写り込むケースがあったため 1.5mm。
+/// 黒枠の線幅（mm）。公称の枠位置を中心に引く。太くして切り出しの吸着を安定させる
+pub const FRAME_LINE_WIDTH: f64 = 0.4;
+
+/// 黒枠の内側の一辺（mm）= グリフとみなす領域（線の内縁同士の距離）。
+/// 黒枠の内側にはガイド（十字・ベースライン・内枠）を一切置かない
+pub const GLYPH_BOX_SIZE: f64 = CELL_SIZE - FRAME_LINE_WIDTH;
+
+// ── セル→em 固定変換（#111 / #142 で黒枠内側基準に更新） ──
+
+/// セル切り出しマージン（mm）。マスの公称位置（枠線の中心）からこの幅だけ内側を crop する。
+/// 枠線の内縁は公称位置の 0.2mm 内側にあり、台形補正+TPS 後の残差ズレ（mid-page で
+/// 0.5〜1mm、#34）で枠線が crop に写り込まないよう 0.8mm 取る
+/// （枠線の内縁から 0.6mm の余裕）。枠への吸着と切れ端の分離で crop を
+/// 枠の内縁ぴったりに寄せるのは #143 の担当。
 /// cell.rs の extract_cell_image_raw と vectorizer.rs の固定変換で共有する
 /// （crop の物理寸法が変換の前提になるため、二重管理禁止）。
-pub const CELL_CROP_MARGIN: f64 = 1.5;
+pub const CELL_CROP_MARGIN: f64 = 0.8;
 
-/// セル切り出しの一辺（mm）= 12mm
+/// セル切り出しの一辺（mm）= 13.4mm
 pub const CELL_CROP_SIZE: f64 = CELL_SIZE - CELL_CROP_MARGIN * 2.0;
 
-/// 内枠（書く領域）の下端が写る em Y 座標。
+/// 黒枠の内側下端が写る em Y 座標。
 /// CJK フォントの ideographic embox 慣例（1000 upm で embox 下端 = -120）に合わせる。
-/// descender(-200) の内側に収まり、内枠上端は -120 + 1000 = 880（ascender 800 の少し上）。
+/// descender(-200) の内側に収まり、枠の内側上端は -120 + 1000 = 880（ascender 800 の少し上）。
 /// 根拠の詳細は docs/font-generation.md。
 pub const EMBOX_BOTTOM_Y: f64 = -120.0;
 
-/// ベースラインガイド線の位置: 内枠下端からの高さ（mm）。
+/// em-square の一辺（units）。黒枠の内側 GLYPH_BOX_SIZE がこれに写る
+pub const UNITS_PER_EM: f64 = 1000.0;
+
+/// ベースライン目盛りの位置: 黒枠の内側下端からの高さ（mm）。
 /// この高さが em の y=0（ベースライン）に写る:
-/// -EMBOX_BOTTOM_Y / (UNITS_PER_EM / INNER_SIZE) = 120 / 100 = 1.2mm
+/// -EMBOX_BOTTOM_Y / (UNITS_PER_EM / GLYPH_BOX_SIZE) = 120 / (1000 / 14.6) = 1.752mm
 /// （関係式は vectorizer.rs のテストで固定）
-pub const GUIDE_BASELINE_OFFSET_MM: f64 = 1.2;
+pub const BASELINE_TICK_OFFSET_MM: f64 = -EMBOX_BOTTOM_Y * GLYPH_BOX_SIZE / UNITS_PER_EM;
+
+/// 目盛りの長さ（mm）。マス間の隙間（CELL_GAP=2mm、枠線を除いて 1.6mm）に収まる長さ
+pub const TICK_LENGTH: f64 = 1.0;
+/// 目盛りの線幅（mm）
+pub const TICK_LINE_WIDTH: f64 = 0.25;
+
+// ── 「使わない」欄の書き込み判定（#142） ──
+// 値はいずれも初期値。正式な実測は #141 の合成ハーネスで行う。
+
+/// 欄の内側を判定する範囲の内寄せ幅（mm）。公称の欄位置（枠線の中心）から内側へ。
+/// 線の半幅 0.2mm + 台形補正残差の余裕 0.5mm。欄の高さ 3mm に対して
+/// 判定領域は 13.6 × 1.6mm
+pub const UNUSED_INNER_MARGIN_MM: f64 = 0.7;
+
+/// 欄の画素を「書き込みあり」とみなす相対濃度の下限。
+/// 相対濃度 = (紙の白 - 画素の明るさ) / 紙の白。紙のシワ・影・ムラは 0.1 前後に収まる
+/// ことが多く、薄い鉛筆でも 0.3 は超える見込みで、その間の 0.25 を初期値とする
+pub const UNUSED_INK_DENSITY_MIN: f64 = 0.25;
+
+/// 「使わない」欄の判定領域に対して、書き込み画素が占める面積比の下限。
+/// 0.03 = 判定領域（約 21.8mm²）の約 0.65mm²（直径 0.9mm の点ひとつ分）。
+/// 細い線 1 本（幅 0.3mm × 長さ 13mm ≈ 4mm²）は約 18% で十分に超え、
+/// 塵・点状ノイズは超えない
+pub const UNUSED_INK_AREA_MIN: f64 = 0.03;
 
 // QRコード
 pub const QR_X: f64 = 20.0;
@@ -76,11 +114,6 @@ pub const GRAY_BAR_LEFT_X: f64 = 2.0;
 pub const GRAY_BAR_RIGHT_X: f64 = 203.0;
 pub const GRAY_BAR_TOP_Y: f64 = 28.0;    // BODY_START_Y に合わせる（マーカー下端から17mm）
 pub const GRAY_BAR_BOTTOM_Y: f64 = 272.0;
-
-// シアンサンプル
-pub const CYAN_SAMPLE_X: f64 = 175.0;
-pub const CYAN_SAMPLE_Y: f64 = 10.0;
-pub const CYAN_SAMPLE_SIZE: f64 = 5.0;
 
 // 四隅マーカー（#33 新マーカー位置）
 pub const MARKER_SIZE: f64 = 8.0;
@@ -114,10 +147,6 @@ pub fn marker_center(m: &MarkerDef) -> (f64, f64) {
 pub fn center_marker_center() -> (f64, f64) {
     (CENTER_MARKER_X + CENTER_MARKER_SIZE / 2.0, CENTER_MARKER_Y + CENTER_MARKER_SIZE / 2.0)
 }
-
-// 色
-// #87: cyan を薄めに変更 (204→230)。次回印刷時から反映
-pub const COLOR_CYAN: [u8; 3] = [230, 255, 255]; // 0.9*255, 1*255, 1*255
 
 // 画像サイズ（300dpi）
 pub fn image_width() -> u32 {

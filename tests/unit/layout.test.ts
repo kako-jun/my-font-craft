@@ -7,23 +7,36 @@ import {
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
-  INNER_SIZE,
-  GUIDE_BASELINE_OFFSET,
+  CELL_SIZE,
+  FRAME_LINE_WIDTH,
+  GLYPH_BOX_SIZE,
+  UNITS_PER_EM,
+  EMBOX_BOTTOM_Y,
+  BASELINE_TICK_OFFSET,
+  TICK_LENGTH,
+  CELL_GAP,
   isSkippedCell,
   gridToCharIndex,
 } from '../../src/lib/template/layout';
 import { CHARS_PER_PAGE } from '../../src/data/characters';
 
-describe('layout: guide line constants (#111)', () => {
-  it('GUIDE_BASELINE_OFFSET は em マップの関係式 120 / (1000 / INNER_SIZE) と一致する', () => {
-    // セル→em 固定変換: 内枠(INNER_SIZE mm) = em-square(1000 units)、
-    // 内枠下端 = em Y -120（EMBOX_BOTTOM_Y、Rust 正本: cli/src/layout.rs）。
-    // ベースライン（em Y=0）は内枠下端の 120 units 上 = 120 / (1000/INNER_SIZE) mm。
-    // Rust 側の同関係式は vectorizer.rs の baseline_guide_maps_to_em_zero で固定
-    const UNITS_PER_EM = 1000;
-    const EMBOX_BOTTOM_Y = -120;
-    expect(GUIDE_BASELINE_OFFSET).toBe(-EMBOX_BOTTOM_Y / (UNITS_PER_EM / INNER_SIZE));
-    expect(GUIDE_BASELINE_OFFSET).toBe(1.2);
+describe('layout: template v4 constants (#142)', () => {
+  it('黒枠の内側 GLYPH_BOX_SIZE は 枠の外形 CELL_SIZE から線幅を引いた値', () => {
+    expect(GLYPH_BOX_SIZE).toBeCloseTo(CELL_SIZE - FRAME_LINE_WIDTH, 12);
+    expect(GLYPH_BOX_SIZE).toBeCloseTo(14.6, 12);
+  });
+
+  it('BASELINE_TICK_OFFSET は em マップの関係式 120 / (1000 / GLYPH_BOX_SIZE) と一致する', () => {
+    // セル→em 固定変換: 黒枠の内側(GLYPH_BOX_SIZE mm) = em-square(1000 units)、
+    // 枠の内側下端 = em Y -120（EMBOX_BOTTOM_Y、Rust 正本: cli/src/layout.rs）。
+    // ベースライン（em Y=0）は枠の内側下端の 120 units 上 = 120 / (1000/GLYPH_BOX_SIZE) mm。
+    // Rust 側の同関係式は vectorizer.rs の baseline_tick_maps_to_em_zero で固定
+    expect(BASELINE_TICK_OFFSET).toBeCloseTo(-EMBOX_BOTTOM_Y / (UNITS_PER_EM / GLYPH_BOX_SIZE), 12);
+    expect(BASELINE_TICK_OFFSET).toBeCloseTo(1.752, 9);
+  });
+
+  it('目盛りはマス間の隙間（枠線を除く）に収まる', () => {
+    expect(TICK_LENGTH).toBeLessThan(CELL_GAP - FRAME_LINE_WIDTH);
   });
 });
 

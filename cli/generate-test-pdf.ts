@@ -21,8 +21,8 @@ import {
   COL_WIDTH,
   ROW_HEIGHT,
   CELL_SIZE,
-  INNER_SIZE,
-  CHECK_HEIGHT,
+  UNUSED_HEIGHT,
+  FRAME_LINE_WIDTH,
   CELL_GAP,
   SAMPLE_WIDTH,
   MARKER_SIZE,
@@ -36,9 +36,6 @@ import {
   GRAY_BAR_RIGHT_X,
   GRAY_BAR_TOP_Y,
   GRAY_BAR_BOTTOM_Y,
-  CYAN_SAMPLE_X,
-  CYAN_SAMPLE_Y,
-  CYAN_SAMPLE_SIZE,
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
@@ -107,15 +104,6 @@ async function main() {
     });
   }
 
-  // --- シアンサンプル ---
-  page.drawRectangle({
-    x: mm(CYAN_SAMPLE_X),
-    y: toY(CYAN_SAMPLE_Y + CYAN_SAMPLE_SIZE),
-    width: mm(CYAN_SAMPLE_SIZE),
-    height: mm(CYAN_SAMPLE_SIZE),
-    color: rgb(0.8, 1, 1),
-  });
-
   // --- QRコード ---
   const qrData = JSON.stringify({ p: 'mfc', v: 2, pg: 1, t: 1, m: 2 });
   try {
@@ -137,43 +125,31 @@ async function main() {
     console.warn('QR generation failed:', e);
   }
 
-  // --- セルグリッド ---
-  const cyanColor = rgb(0.8, 1, 1);
+  // --- セルグリッド（テンプレ v4: 黒枠のみ。枠の内側にガイドは置かない） ---
   for (let row = 0; row < ROWS; row++) {
     for (let col = 0; col < COLS; col++) {
       if (isSkippedCell(row, col)) continue;
       for (let cellIdx = 0; cellIdx < 2; cellIdx++) {
         const pos = getCellPosition(row, col, cellIdx);
 
-        // 外枠（黒）
+        // 黒枠
         page.drawRectangle({
           x: mm(pos.x),
           y: toY(pos.y + CELL_SIZE),
           width: mm(CELL_SIZE),
           height: mm(CELL_SIZE),
           borderColor: rgb(0, 0, 0),
-          borderWidth: 0.5,
+          borderWidth: mm(FRAME_LINE_WIDTH),
         });
 
-        // 内枠（シアン）
-        const innerOffset = (CELL_SIZE - INNER_SIZE) / 2;
-        page.drawRectangle({
-          x: mm(pos.x + innerOffset),
-          y: toY(pos.y + innerOffset + INNER_SIZE),
-          width: mm(INNER_SIZE),
-          height: mm(INNER_SIZE),
-          borderColor: cyanColor,
-          borderWidth: 0.5,
-        });
-
-        // チェック欄
+        // 「使わない」欄
         page.drawRectangle({
           x: mm(pos.x),
-          y: toY(pos.y + CELL_SIZE + CHECK_HEIGHT),
+          y: toY(pos.y + CELL_SIZE + UNUSED_HEIGHT),
           width: mm(CELL_SIZE),
-          height: mm(CHECK_HEIGHT),
+          height: mm(UNUSED_HEIGHT),
           borderColor: rgb(0, 0, 0),
-          borderWidth: 0.5,
+          borderWidth: mm(FRAME_LINE_WIDTH),
         });
       }
     }

@@ -7,8 +7,11 @@ import {
   COLS,
   ROWS,
   CELL_SIZE,
-  INNER_SIZE,
-  CHECK_HEIGHT,
+  UNUSED_HEIGHT,
+  FRAME_LINE_WIDTH,
+  BASELINE_TICK_OFFSET,
+  TICK_LENGTH,
+  TICK_LINE_WIDTH,
   QR_X,
   QR_Y,
   QR_SIZE,
@@ -18,15 +21,10 @@ import {
   GRAY_BAR_RIGHT_X,
   GRAY_BAR_TOP_Y,
   GRAY_BAR_BOTTOM_Y,
-  CYAN_SAMPLE_X,
-  CYAN_SAMPLE_Y,
-  CYAN_SAMPLE_SIZE,
   MARKERS,
   MARGIN,
   MARKER_SIZE,
   SAMPLE_WIDTH,
-  COLOR_CYAN,
-  GUIDE_BASELINE_OFFSET,
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
@@ -51,8 +49,11 @@ export interface TemplateOptions {
   includeAlphaNum: boolean;
 }
 
+/** 「使わない」欄のラベル（各マスの見本字の下に置く） */
+export const UNUSED_LABEL = '使わない';
+
 export const TEMPLATE_WRITE_GUIDE =
-  '記入方法: 青い内枠とガイド線を目安に文字 ／ 下のチェック欄に ✓ で優先指定（任意）';
+  '記入方法: 黒枠いっぱいに文字を書く ／ 使わない字は、下の「使わない」欄に何か書く（任意・形は自由）';
 
 export function buildTemplateTitle(fontName: string): string {
   const normalized = fontName.trim();
@@ -97,6 +98,24 @@ async function generateTemplatePDFFromChars(
 
   // フォント埋め込み（見本文字用 — ASCII のみ対応、日本語は後で対処）
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+  // 説明1行と「使わない」ラベルは全ページ共通なので1回だけ画像化して埋め込む
+  let guideEmbed: Awaited<ReturnType<PDFDocument['embedPng']>> | null = null;
+  let guideWidthMm = 0;
+  const guideHeightMm = 4;
+  const guideImage = await renderTextToImage(TEMPLATE_WRITE_GUIDE, 7);
+  if (guideImage) {
+    guideEmbed = await pdfDoc.embedPng(guideImage.data);
+    guideWidthMm = (guideImage.widthPx / guideImage.heightPx) * guideHeightMm;
+  }
+  let labelEmbed: Awaited<ReturnType<PDFDocument['embedPng']>> | null = null;
+  let labelWidthMm = 0;
+  const labelHeightMm = 2.2;
+  const labelImage = await renderTextToImage(UNUSED_LABEL, 6);
+  if (labelImage) {
+    labelEmbed = await pdfDoc.embedPng(labelImage.data);
+    labelWidthMm = (labelImage.widthPx / labelImage.heightPx) * labelHeightMm;
+  }
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
     const page = pdfDoc.addPage([mm(PAGE_WIDTH), mm(PAGE_HEIGHT)]);
@@ -219,35 +238,19 @@ async function generateTemplatePDFFromChars(
       // QRコード生成失敗時はスキップ（データが大きすぎる場合など）
     }
 
-    // 記入ガイド（QR右隣のページ下部余白、#76: 記入方法を肯定形で凡例として表示）
-    // 配置領域: x=40..(max 195), y=275..279（高さ4mm固定。QR右端35 + 余白、下マーカー y=286.915 より上）
-    const guideImage = await renderTextToImage(TEMPLATE_WRITE_GUIDE, 7);
-    if (guideImage) {
-      const guideEmbed = await pdfDoc.embedPng(guideImage.data);
-      const guideHeightMm = 4;
-      const guideWidthMm = (guideImage.widthPx / guideImage.heightPx) * guideHeightMm;
-      const guideMaxWidthMm = 155; // x=40 から x=195 までの 155mm 内に収める
-      const clampedW = Math.min(guideWidthMm, guideMaxWidthMm);
-      const clampedH =
-        clampedW < guideWidthMm ? guideHeightMm * (clampedW / guideWidthMm) : guideHeightMm;
-      const guideX = 40; // QR右端(35mm) + 5mm余白
-      const guideTopY = 275;
+    // 記入ガイド（テンプレ冒頭。ヘッダー3行目に1行で説明する）
+    // 配置領域: x=12..(max 195), y=22.5..26.5（高さ4mm固定）。雑学コメント(y=17..21)の下、
+    // 本文開始 y=28 より上、左右の上マーカー(y<=11)とは重ならない
+    if (guideEmbed) {
+      const clampedW = Math.min(guideWidthMm, 183);
+      const clampedH = guideHeightMm * (clampedW / guideWidthMm);
       page.drawImage(guideEmbed, {
-        x: mm(guideX),
-        y: toY(guideTopY + clampedH),
+        x: mm(12),
+        y: toY(22.5 + clampedH),
         width: mm(clampedW),
         height: mm(clampedH),
       });
     }
-
-    // シアンサンプル
-    page.drawRectangle({
-      x: mm(CYAN_SAMPLE_X),
-      y: toY(CYAN_SAMPLE_Y + CYAN_SAMPLE_SIZE),
-      width: mm(CYAN_SAMPLE_SIZE),
-      height: mm(CYAN_SAMPLE_SIZE),
-      color: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-    });
 
     // --- 四隅マーカー ---
     for (const [, marker] of Object.entries(MARKERS)) {
@@ -316,85 +319,58 @@ async function generateTemplatePDFFromChars(
           }
         }
 
+        // 「使わない」ラベル（見本字の下、欄と同じ高さ。欄の外）
+        if (labelEmbed) {
+          page.drawImage(labelEmbed, {
+            x: mm(sample.x),
+            y: toY(sample.y + CELL_SIZE + (UNUSED_HEIGHT - labelHeightMm) / 2 + labelHeightMm),
+            width: mm(Math.min(labelWidthMm, SAMPLE_WIDTH)),
+            height: mm(labelHeightMm),
+          });
+        }
+
         // 2つのマス
         for (let cellIdx = 0; cellIdx < 2; cellIdx++) {
           const pos = getCellPosition(row, col, cellIdx);
+          const black = rgb(0, 0, 0);
 
-          // 外枠（黒）
+          // 黒枠（文字を書く枠。内側全体がグリフ。内側にガイドは置かない）
           page.drawRectangle({
             x: mm(pos.x),
             y: toY(pos.y + CELL_SIZE),
             width: mm(CELL_SIZE),
             height: mm(CELL_SIZE),
-            borderColor: rgb(0, 0, 0),
-            borderWidth: 0.5,
+            borderColor: black,
+            borderWidth: mm(FRAME_LINE_WIDTH),
           });
 
-          // 内枠（シアン）
-          const innerOffset = (CELL_SIZE - INNER_SIZE) / 2;
-          page.drawRectangle({
-            x: mm(pos.x + innerOffset),
-            y: toY(pos.y + innerOffset + INNER_SIZE),
-            width: mm(INNER_SIZE),
-            height: mm(INNER_SIZE),
-            borderColor: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-            borderWidth: 0.5,
-          });
-
-          // ベースライン/センターガイド（#111、シアン=スキャン時に除去される）
-          // ベースライン: 内枠下端の GUIDE_BASELINE_OFFSET(1.2mm) 上 = em の y=0。
-          // 英字はこの線に乗せて書き、g/j/p/q/y の尻尾は線の下（descender 領域）へ
-          const baselineY = pos.y + innerOffset + INNER_SIZE - GUIDE_BASELINE_OFFSET;
-          page.drawLine({
-            start: { x: mm(pos.x + innerOffset), y: toY(baselineY) },
-            end: { x: mm(pos.x + innerOffset + INNER_SIZE), y: toY(baselineY) },
-            color: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-            thickness: 0.4,
-          });
-          // センターガイド: 内枠中央の縦線（かな・漢字を中央に書く目安）
-          const centerX = pos.x + CELL_SIZE / 2;
-          page.drawLine({
-            start: { x: mm(centerX), y: toY(pos.y + innerOffset) },
-            end: { x: mm(centerX), y: toY(pos.y + innerOffset + INNER_SIZE) },
-            color: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-            thickness: 0.4,
-          });
-
-          // チェック欄区切り（シアン）
-          page.drawLine({
-            start: { x: mm(pos.x), y: toY(pos.y + CELL_SIZE + CHECK_HEIGHT) },
-            end: { x: mm(pos.x + CELL_SIZE), y: toY(pos.y + CELL_SIZE + CHECK_HEIGHT) },
-            color: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-            thickness: 0.5,
-          });
-
-          // チェック欄外枠
+          // 「使わない」欄（黒枠のみ・中身は空。枠の直下に隣接）
           page.drawRectangle({
             x: mm(pos.x),
-            y: toY(pos.y + CELL_SIZE + CHECK_HEIGHT),
+            y: toY(pos.y + CELL_SIZE + UNUSED_HEIGHT),
             width: mm(CELL_SIZE),
-            height: mm(CHECK_HEIGHT),
-            borderColor: rgb(0, 0, 0),
-            borderWidth: 0.5,
+            height: mm(UNUSED_HEIGHT),
+            borderColor: black,
+            borderWidth: mm(FRAME_LINE_WIDTH),
           });
 
-          // チェック欄にシアンで✓サンプル（スキャン時に除去される）
-          const checkY = pos.y + CELL_SIZE;
-          const checkMarkWidth = 5;
-          const cx = pos.x + (CELL_SIZE - checkMarkWidth) / 2;
-          const cy = checkY + CHECK_HEIGHT / 2;
-          // ✓ を2本の線で描画
+          // 英数字用の目盛り（黒枠の外側。切り出しに入らない位置）
+          // ベースライン: 枠の左外、枠の内側下端から BASELINE_TICK_OFFSET 上
+          const frameOuter = FRAME_LINE_WIDTH / 2;
+          const baselineY = pos.y + CELL_SIZE - frameOuter - BASELINE_TICK_OFFSET;
           page.drawLine({
-            start: { x: mm(cx), y: toY(cy) },
-            end: { x: mm(cx + 2), y: toY(cy + 1.2) },
-            color: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-            thickness: 0.8,
+            start: { x: mm(pos.x - frameOuter - TICK_LENGTH), y: toY(baselineY) },
+            end: { x: mm(pos.x - frameOuter), y: toY(baselineY) },
+            color: black,
+            thickness: mm(TICK_LINE_WIDTH),
           });
+          // センター: 枠の上外、枠の水平中央
+          const centerX = pos.x + CELL_SIZE / 2;
           page.drawLine({
-            start: { x: mm(cx + 2), y: toY(cy + 1.2) },
-            end: { x: mm(cx + 5), y: toY(cy - 1) },
-            color: rgb(COLOR_CYAN.r, COLOR_CYAN.g, COLOR_CYAN.b),
-            thickness: 0.8,
+            start: { x: mm(centerX), y: toY(pos.y - frameOuter - TICK_LENGTH) },
+            end: { x: mm(centerX), y: toY(pos.y - frameOuter) },
+            color: black,
+            thickness: mm(TICK_LINE_WIDTH),
           });
         }
       }
