@@ -162,7 +162,8 @@ pub fn run_pipeline(image_path: &Path, output_dir: &Path) -> Result<(), String> 
 
     // ステップ3: マーカー検出
     log!("\n=== ステップ3: マーカー検出 ===");
-    let markers = marker::detect_markers(&binary, &gray, center_hint.as_ref())?;
+    let paper = marker::detect_paper_quad(&rgba);
+    let markers = marker::detect_markers_with_paper(&binary, &gray, center_hint.as_ref(), paper.as_ref())?;
     let marker_img = marker::draw_marker_overlay(&rgba, &markers);
     marker_img
         .save(output_dir.join("03_markers.png"))
@@ -345,7 +346,8 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
 
     // ステップ3: マーカー検出
     log!("=== ステップ3: マーカー検出 ===");
-    let markers = marker::detect_markers(&binary, &gray, center_hint.as_ref())?;
+    let paper = marker::detect_paper_quad(&rgba);
+    let markers = marker::detect_markers_with_paper(&binary, &gray, center_hint.as_ref(), paper.as_ref())?;
 
     // ステップ4: 向き検出
     log!("=== ステップ4: 向き検出 ===");
