@@ -144,7 +144,7 @@ const MAX_CONTOUR_POINTS: usize = 20000;
 
 /// セル画像（RGBA）→ パス配列
 ///
-/// 1. グレー化 + CLAHE + Sauvola 二値化 + モルフォロジ open-close + 品質ゲート（#110）
+/// 1. グレー化 + CLAHE + Sauvola 二値化 + 品質ゲート（#110）
 /// 2. 2x nearest-neighbor アップスケール（ドット細粒化）
 /// 3. ランレングス抽出（各行の黒ピクセル連続区間を検出）
 /// 4. 縦方向マージ（±2px 許容で隣接行のランを矩形に結合）
@@ -235,7 +235,7 @@ pub fn binary_has_ink(binary_sauvola: &[u8], w: u32, h: u32) -> bool {
 ///   - **MAX ガード発火** — MAX_CONTOURS / MAX_CONTOUR_POINTS / MAX_RECTS で空へ倒す
 ///     （このとき gated_binary にはインクが残っている）。
 ///   - **pre-gate 消失** — 生セルにインクはあったが、Sauvola 閾値処理で
-///     閾値処理で品質ゲート到達**前**にストロークが消え、gated_binary が
+///     品質ゲート到達**前**にストロークが消え、gated_binary が
 ///     既に空になっている（ゲートは 0 成分除去なので単独では needs_review を立てない）。
 ///
 /// 判定は `paths.is_empty()` だけに基づき、`binary_has_ink(gated_binary)`（＝ゲート後に
@@ -1739,7 +1739,7 @@ mod tests {
     fn adopted_cell_empty_after_pre_gate_erasure_flags_review() {
         // pre-gate 消失サブクラス（#112/#108 セルフレビュー指摘）:
         // 生セルにインクがあり judge_adoption が採用したセルでも、Sauvola 閾値処理で
-        // 閾値処理で品質ゲート到達**前**にストロークが消えると、
+        // 品質ゲート到達**前**にストロークが消えると、
         // gated_binary は全白（インクなし）になる。ゲートは 0 成分除去なので単独では
         // needs_review を立てない。それでも採用セルがベクター化できない以上、
         // needs_review を立てなければ「黙って欠字」する。

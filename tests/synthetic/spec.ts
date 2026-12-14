@@ -198,7 +198,8 @@ export type DegradeId =
   | 'paper-uneven'
   | 'wood'
   | 'mono-print'
-  | 'scanner';
+  | 'scanner'
+  | 'dust';
 
 export const DEGRADE_IDS: DegradeId[] = [
   'perspective',
@@ -211,6 +212,7 @@ export const DEGRADE_IDS: DegradeId[] = [
   'wood',
   'mono-print',
   'scanner',
+  'dust',
 ];
 
 export const DEGRADE_LABELS: Record<DegradeId, string> = {
@@ -224,6 +226,7 @@ export const DEGRADE_LABELS: Record<DegradeId, string> = {
   wood: '木目背景',
   'mono-print': 'モノクロ印刷',
   scanner: 'スキャナ風（歪みなし）',
+  dust: 'ほこり（小さな黒点を散らす）',
 };
 
 /**

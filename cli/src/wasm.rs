@@ -38,6 +38,6 @@ pub fn process_image(image_bytes: &[u8]) -> Result<JsValue, JsValue> {
 /// アブレーション検証用: カンマ区切りの段名で処理段を無効にする（feature `ablate` のビルドだけに存在）
 #[cfg(feature = "ablate")]
 #[wasm_bindgen]
-pub fn set_disabled_stages(list: &str) {
-    crate::ablate::set(list);
+pub fn set_disabled_stages(list: &str) -> Result<(), JsValue> {
+    crate::ablate::set(list).map_err(|e| JsValue::from_str(&e))
 }
