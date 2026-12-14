@@ -147,3 +147,20 @@ export function mergeUnusedExcluded(
   for (const item of next) replaced.add(item.unicode);
   return [...prev.filter((p) => !replaced.has(p.unicode)), ...next];
 }
+
+/**
+ * 書き直し（リトライ PDF）の対象の字を返す（#142）。
+ * 未検出（empty）の字と、利用者が「書き直し」に仕分けた字。
+ * 「使わない」印で除外した字は、利用者が使わないと決めた字なので含めない
+ * （一覧で確認でき、戻すこともできる）。
+ */
+export function computeMissingChars(
+  statuses: GlyphStatus[],
+  rewriteChars: ReadonlySet<string>,
+  unusedExcluded: UnusedExcludedGlyph[],
+): string[] {
+  const unused = new Set(unusedExcluded.map((u) => u.unicode));
+  return statuses
+    .filter((g) => (g.status === 'empty' || rewriteChars.has(g.char)) && !unused.has(g.unicode))
+    .map((g) => g.char);
+}

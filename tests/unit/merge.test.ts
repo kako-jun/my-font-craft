@@ -4,6 +4,7 @@ import {
   mergeImportIntoExisting,
   restoreUnusedExcluded,
   mergeUnusedExcluded,
+  computeMissingChars,
 } from '../../src/lib/merge';
 import type { GlyphStatus, UnusedExcludedGlyph } from '../../src/lib/scanner/processor';
 import type { VectorGlyph } from '../../src/lib/font/builder';
@@ -342,5 +343,27 @@ describe('mergeUnusedExcluded', () => {
     const prev = [makeExcluded('あ')];
     const r = mergeUnusedExcluded(prev, [makeStatus('あ', 'imported')], []);
     expect(r).toHaveLength(1);
+  });
+});
+
+describe('computeMissingChars', () => {
+  it('未検出（empty）と書き直しに仕分けた字を返し、found / imported は返さない', () => {
+    const statuses = [
+      makeStatus('あ', 'found'),
+      makeStatus('い', 'empty'),
+      makeStatus('う', 'imported'),
+      makeStatus('え', 'found'),
+    ];
+    expect(computeMissingChars(statuses, new Set(['え']), [])).toEqual(['い', 'え']);
+  });
+
+  it('「使わない」で除外した字（一覧にある字）は書き直しに数えない', () => {
+    const statuses = [makeStatus('あ', 'empty'), makeStatus('い', 'empty')];
+    expect(computeMissingChars(statuses, new Set(), [makeExcluded('あ')])).toEqual(['い']);
+  });
+
+  it('除外した字を書き直しに仕分けても数えない（戻すまで一覧が優先）', () => {
+    const statuses = [makeStatus('あ', 'empty')];
+    expect(computeMissingChars(statuses, new Set(['あ']), [makeExcluded('あ')])).toEqual([]);
   });
 });

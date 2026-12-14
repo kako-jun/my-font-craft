@@ -101,7 +101,9 @@ test.describe('「使わない」印の除外一覧と復元 (#142)', () => {
         await expect(page.locator('h2', { hasText: '「使わない」印で除外した字' })).toBeVisible();
         const items = page.locator('.unused-list__item');
         await expect(items).toHaveCount(excluded.length);
-        const listed = await page.locator('.unused-list__char').allTextContents();
+        const listed = await page
+          .locator('.unused-list__thumb')
+          .evaluateAll((els) => els.map((e) => (e as HTMLImageElement).alt));
         expect([...listed].sort()).toEqual([...excluded].sort());
         for (const c of rightOnly) expect(listed).not.toContain(c);
 
@@ -117,7 +119,10 @@ test.describe('「使わない」印の除外一覧と復元 (#142)', () => {
 
         // 先頭の字を戻す → 一覧から消え、メッセージが出る
         const restored = excluded[0];
-        await items.filter({ hasText: restored }).locator('button', { hasText: '戻す' }).click();
+        await items
+          .filter({ has: page.locator(`img[alt="${restored}"]`) })
+          .locator('button', { hasText: '戻す' })
+          .click();
         await expect(items).toHaveCount(excluded.length - 1);
         await expect(
           page.locator('.message', { hasText: `「${restored}」を戻しました` }),
@@ -164,12 +169,12 @@ test.describe('「使わない」印の除外一覧と復元 (#142)', () => {
         // 1 字だけ戻す → 出口が有効になる
         const restored = 'い';
         await items
-          .filter({ hasText: restored })
+          .filter({ has: page.locator(`img[alt="${restored}"]`) })
           .first()
           .locator('button', { hasText: '戻す' })
           .click();
         await expect(items).toHaveCount(HIRAGANA.length - 1);
-        await expect(page.locator('button', { hasText: /このまま生成/ })).toBeEnabled();
+        await expect(page.locator('button', { hasText: /生成する/ })).toBeEnabled();
 
         const font = await buildAndLoadFont(page);
         expectGlyphsForChars(font, [restored]);

@@ -14,6 +14,7 @@ import {
   mergeImportIntoExisting,
   restoreUnusedExcluded,
   mergeUnusedExcluded,
+  computeMissingChars,
 } from '../lib/merge';
 import type { VectorGlyph } from '../lib/font/builder';
 import { generateRetryTemplatePDF } from '../lib/template/generator';
@@ -42,15 +43,17 @@ export default function Upload(props: Props) {
   const [adoptedChars, setAdoptedChars] = createSignal<Set<string>>(new Set());
 
   // 未検出文字のリスト（imported は取得済み扱い、書き直しは未検出扱い = リトライ対象）
+  // 「使わない」で除外した字は、使わないと決めた字なので含めない
   const missingChars = createMemo(() =>
-    glyphStatuses()
-      .filter((g) => g.status === 'empty' || excludedChars().has(g.char))
-      .map((g) => g.char),
+    computeMissingChars(glyphStatuses(), excludedChars(), unusedExcluded()),
   );
 
   /** 「使わない」印で除外した字を戻す: その字のグリフとしてフォントに入れる */
   function restoreUnused(item: UnusedExcludedGlyph) {
     const prevResult = scanResult();
+    const replacesExisting = glyphStatuses().some(
+      (g) => g.unicode === item.unicode && g.status !== 'empty',
+    );
     const restored = restoreUnusedExcluded(
       glyphStatuses(),
       prevResult ? prevResult.glyphs : [],
@@ -66,7 +69,12 @@ export default function Upload(props: Props) {
       next.delete(item.char);
       return next;
     });
-    addMessage({ type: 'info', text: `「${item.char}」を戻しました。` });
+    addMessage({
+      type: 'info',
+      text: replacesExisting
+        ? `「${item.char}」を戻しました。フォントにあった字は、この字に置き換わります。`
+        : `「${item.char}」を戻しました。`,
+    });
   }
 
   /** 採用: 書き直しを取り消して灯す */
@@ -571,7 +579,7 @@ export default function Upload(props: Props) {
           <h2>「使わない」印で除外した字を確認してください</h2>
           <div class="section__body">
             <p>
-              「使わない」欄に書き込みがあったため、フォントに入れていない字です。戻す字を選んでください。
+              「使わない」欄に書き込みがあったため、フォントに入れていない字です。戻す字を選んでください。すでにフォントにある字は、戻すとこの字に置き換わります。
             </p>
             <ul class="unused-list">
               <For each={unusedExcluded()}>
@@ -580,7 +588,6 @@ export default function Upload(props: Props) {
                     <Show when={item.cellImageDataUrl}>
                       <img class="unused-list__thumb" src={item.cellImageDataUrl} alt={item.char} />
                     </Show>
-                    <span class="unused-list__char">{item.char}</span>
                     <button class="act" onClick={() => restoreUnused(item)}>
                       戻す
                     </button>
