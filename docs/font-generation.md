@@ -88,7 +88,8 @@ descender（g/j/p/q/y のベースライン下突出）が原理的に表現で�
 
 セル切り出しは、セルごとに黒枠の4辺へ吸着してから（#143、[image-processing.md](./image-processing.md) の
 「黒枠への吸着」）、公称のマス位置から `CELL_CROP_MARGIN`(0.4mm) 内側の 14.2mm 四方を切り出す
-（`cli/src/layout.rs` の `CELL_CROP_MARGIN` / `CELL_CROP_SIZE` が正本）。
+（レイアウト定数の正本は `src/lib/template/layout.json`（Issue #147）。`CELL_CROP_SIZE` は
+`cli/src/layout.rs` で `CELL_CROP_MARGIN` から導出する）。
 黒枠の内縁は公称位置の 0.2mm 内側なので、crop は黒枠の内側より 0.2mm だけ内側から始まる
 （枠線の滲み・検出誤差の余裕。ページ全体の補正残差は吸着が吸収するので含まない。以前は台形補正の
 残差 0.5〜1mm を見込んで 0.6mm だった）。吸着した枠に写して切るので、枠の内縁ぎりぎりまで書いた字も切れない。

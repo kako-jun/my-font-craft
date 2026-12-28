@@ -47,12 +47,13 @@ export const FRAME_LINE_WIDTH = def.frameLineWidth;
 /** 黒枠の内側の一辺（mm）= グリフとみなす領域。線の内縁同士の距離 */
 export const GLYPH_BOX_SIZE = CELL_SIZE - FRAME_LINE_WIDTH;
 
-// セル→em 固定変換（正本: cli/src/layout.rs）。黒枠の内側（GLYPH_BOX_SIZE）= em-square
-// （1000 units）で、枠の内側下端が em Y=-120（ideographic embox 慣例）に写る。
+// セル→em 固定変換（em の値は layout.json が正本。変換式は cli/src/layout.rs と共有）。
+// 黒枠の内側（GLYPH_BOX_SIZE）= em-square（1000 units）で、枠の内側下端が
+// em Y=-120（ideographic embox 慣例）に写る。
 export const UNITS_PER_EM = def.em.unitsPerEm;
 export const EMBOX_BOTTOM_Y = def.em.emboxBottomY;
 
-// セル切り出し（正本: cli/src/layout.rs）。公称のマス位置からこの幅だけ内側を、枠に吸着して crop する（#143）。
+// セル切り出し（マージンの値は layout.json が正本）。公称のマス位置からこの幅だけ内側を、枠に吸着して crop する（#143）。
 // 結果の em 範囲（プレビューの viewBox）を TS 側で再計算するために持つ
 export const CELL_CROP_MARGIN = def.cellCropMargin;
 export const CELL_CROP_SIZE = CELL_SIZE - CELL_CROP_MARGIN * 2;

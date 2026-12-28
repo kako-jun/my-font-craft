@@ -117,8 +117,9 @@ export interface WasmProcessResult {
   /**
    * QR のレイアウト識別子（`layout`）の照合エラー（Issue #147）。
    * 非 null ならそのページはエラー（テンプレート再生成が必要）。
-   * 古い wasm ビルドの出力には存在しないため optional 扱いにする
-   * （quality と同じ信頼境界の可視化。欠落時は processor.ts が警告する対象ではない）
+   * 古い wasm ビルドの出力には存在しないため optional 扱いにし、
+   * 欠落時は processor.ts の warnIfLayoutErrorMissing が警告する
+   * （quality と同じ信頼境界の可視化）
    */
   layout_error?: string | null;
   cells: WasmProcessedCell[];

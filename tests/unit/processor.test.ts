@@ -4,6 +4,8 @@ import {
   translateWasmError,
   glyphNeedsReview,
   warnIfQualityMissing,
+  layoutErrorOf,
+  warnIfLayoutErrorMissing,
 } from '../../src/lib/scanner/processor';
 import type { WasmCellQuality } from '../../src/lib/wasm/loader';
 
@@ -173,6 +175,46 @@ describe('warnIfQualityMissing (#110 stale wasm ガード)', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(warnIfQualityMissing([{ quality: quality(false) }], 'page=1')).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('layoutErrorOf (#147 レイアウト識別子エラー)', () => {
+  it('非空文字列ならそのエラー文を返す', () => {
+    const msg = 'テンプレートのレイアウトが一致しません。テンプレートを再生成してください';
+    expect(layoutErrorOf({ layout_error: msg })).toBe(msg);
+  });
+
+  it('null（照合 OK）・欠落（stale wasm）・空文字列は null', () => {
+    expect(layoutErrorOf({ layout_error: null })).toBeNull();
+    expect(layoutErrorOf({})).toBeNull();
+    expect(layoutErrorOf({ layout_error: '' })).toBeNull();
+  });
+});
+
+describe('warnIfLayoutErrorMissing (#147 stale wasm ガード)', () => {
+  it('フィールド欠落（undefined）なら true を返し [scan:qr] の error ログを出す', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(warnIfLayoutErrorMissing({}, 'file="a.png"')).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      const logged = String(spy.mock.calls[0][0]);
+      expect(logged).toContain('[scan:qr]');
+      expect(logged).toContain('layout_error');
+      expect(logged).toContain('wasm:build'); // 復旧手順の案内
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('null（照合 OK）・エラー文字列ありなら false でログも出さない', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(warnIfLayoutErrorMissing({ layout_error: null }, 'page=1')).toBe(false);
+      expect(warnIfLayoutErrorMissing({ layout_error: '不一致' }, 'page=1')).toBe(false);
       expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();

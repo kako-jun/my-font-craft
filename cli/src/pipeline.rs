@@ -446,6 +446,24 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
     let qr_chars = qr_info.chars;
     let layout_error = qr_info.layout_error;
 
+    // レイアウト識別子エラー（Issue #147）のページは scanner 側でエラーとして
+    // 破棄されるため、以後の補正・セル切り出しは行わずに結果を返す
+    if layout_error.is_some() {
+        let corrected_width = corrected.width();
+        let corrected_height = corrected.height();
+        return Ok(ProcessResult {
+            page_number,
+            total_pages,
+            char_selection,
+            qr_chars,
+            layout_error,
+            cells: Vec::new(),
+            corrected_image: corrected.into_raw(),
+            corrected_width,
+            corrected_height,
+        });
+    }
+
     // ステップ7.5: ホワイトバランス補正
     log!("=== ホワイトバランス補正 ===");
     let wb_corrected = if crate::ablate::off("wb") {
@@ -611,9 +629,10 @@ impl QrInfo {
 /// - `s` が空文字列 `""` の場合は不正として扱う。
 /// - `chars` 配列の要素が単一文字でない（空文字、複数文字、文字列以外）が混在した場合は
 ///   chars 全体を `None` にする。
-/// - レイアウト識別子 `layout` が現行（layout::LAYOUT_ID）と一致しない、または
-///   欠けている場合は、他の要素が揃っていても `layout_error` のみを返す
-///   （互換経路は作らない、Issue #147）。旧版テンプレートの検知が目的。
+/// - レイアウト識別子 `layout` が現行（layout::LAYOUT_ID）と一致しない場合は
+///   `layout_error` のみを返す（s/chars の有無によらない）。欠けている場合は、
+///   他の要素が揃っているときに限り `layout_error` を返す（互換経路は作らない、
+///   Issue #147）。旧版テンプレートの検知が目的。
 fn parse_qr_payload(data: &str) -> QrInfo {
     let trimmed = data.trim();
 
@@ -644,11 +663,11 @@ fn parse_qr_payload(data: &str) -> QrInfo {
                 Some(out)
             });
 
-        if product_ok && version_ok && (selection.is_some() || chars.is_some()) {
-            // レイアウト識別子の照合（Issue #147）: 不一致・欠落はページ単位のエラー。
-            match v.get("layout").and_then(|x| x.as_str()) {
-                Some(id) if id == crate::layout::LAYOUT_ID => {}
-                Some(other) => {
+        // レイアウト識別子の照合（Issue #147）: 文字列で存在して現行と違う場合は、
+        // s/chars の有無によらず識別子エラーとして返す（未知の版を汎用エラーに埋もれさせない）。
+        if product_ok && version_ok {
+            if let Some(other) = v.get("layout").and_then(|x| x.as_str()) {
+                if other != crate::layout::LAYOUT_ID {
                     return QrInfo {
                         layout_error: Some(format!(
                             "テンプレートのレイアウトが一致しません（QR の layout は \"{other}\"、現行は \"{}\"）。テンプレートを再生成してください",
@@ -657,15 +676,20 @@ fn parse_qr_payload(data: &str) -> QrInfo {
                         ..QrInfo::empty()
                     };
                 }
-                None => {
-                    return QrInfo {
-                        layout_error: Some(
-                            "QR にレイアウト識別子（layout）がありません。古い版のテンプレートの可能性があります。テンプレートを再生成してください"
-                                .to_string(),
-                        ),
-                        ..QrInfo::empty()
-                    };
-                }
+            }
+        }
+
+        if product_ok && version_ok && (selection.is_some() || chars.is_some()) {
+            // 識別子の欠落（文字列でない場合を含む）は、受理できる体裁のペイロードに
+            // 限って識別子エラーにする。s/chars も無いものは従来どおり汎用の empty。
+            if v.get("layout").and_then(|x| x.as_str()).is_none() {
+                return QrInfo {
+                    layout_error: Some(
+                        "QR にレイアウト識別子（layout）がありません。古い版のテンプレートの可能性があります。テンプレートを再生成してください"
+                            .to_string(),
+                    ),
+                    ..QrInfo::empty()
+                };
             }
             let page = v
                 .get("pg")
@@ -922,6 +946,23 @@ mod qr_parse_tests {
         let err = info.layout_error.expect("layout_error があるはず");
         assert!(err.contains("v9"), "エラー文に相手の識別子を含む: {err}");
         assert!(err.contains("再生成"), "エラー文: {err}");
+    }
+
+    #[test]
+    fn layout_mismatch_without_s_or_chars_is_error() {
+        // s/chars が無くても、未知の識別子は汎用エラーでなく識別子エラーとして返す
+        let info = parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2,"layout":"v9"}"#);
+        assert!(info.layout_error.is_some());
+        assert_eq!(info.page, None);
+    }
+
+    #[test]
+    fn layout_missing_without_s_or_chars_stays_empty() {
+        // layout も s/chars も無いものは従来どおり汎用の empty（識別子エラーにしない）
+        assert_eq!(
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2}"#),
+            QrInfo::empty(),
+        );
     }
 
     #[test]

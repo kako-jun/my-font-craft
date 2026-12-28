@@ -255,24 +255,55 @@ mod tests {
 
     #[test]
     fn generated_consts_match_template_v4() {
-        // layout.json（正本）から生成された値が v4 の幾何と一致することの固定。
+        // layout.json（正本）から生成された全定数が v4 の幾何と一致することの固定。
+        // build.rs の JSON パス対応付けを取り違えると、ここで落ちる。
         // 値を変えるときは layout.json と docs/template-spec.md を一緒に直す。
         assert_eq!(PAGE_WIDTH, 210.0);
         assert_eq!(PAGE_HEIGHT, 297.0);
+        assert_eq!(MARGIN, 10.0);
+        assert_eq!(HEADER_HEIGHT, 7.0);
+        assert_eq!(BODY_START_X, 10.0);
+        assert_eq!(BODY_START_Y, 28.0);
         assert_eq!(COLS, 4);
         assert_eq!(ROWS, 12);
+        assert_eq!(COL_WIDTH, 47.0);
+        assert_eq!(ROW_HEIGHT, 20.0);
         assert_eq!(CELL_SIZE, 15.0);
+        assert_eq!(UNUSED_HEIGHT, 3.0);
+        assert_eq!(CELL_GAP, 2.0);
+        assert_eq!(SAMPLE_WIDTH, 10.0);
         assert_eq!(FRAME_LINE_WIDTH, 0.4);
         assert_eq!(GLYPH_BOX_SIZE, 14.6);
+        assert_eq!(CELL_CROP_MARGIN, 0.4);
+        assert_eq!(CELL_CROP_SIZE, 14.2);
+        assert_eq!(UNITS_PER_EM, 1000.0);
+        assert_eq!(EMBOX_BOTTOM_Y, -120.0);
+        assert_eq!(TICK_LENGTH, 1.0);
+        assert_eq!(TICK_LINE_WIDTH, 0.25);
         assert_eq!(QR_X, 20.0);
         assert_eq!(QR_Y, 267.0);
         assert_eq!(QR_SIZE, 15.0);
-        assert_eq!(MARKER_TL.x, 3.0);
-        assert_eq!(MARKER_TL.y, 3.0);
-        assert!(MARKER_TL.filled);
-        assert_eq!(MARKER_BL.y, 286.915);
-        assert!(!MARKER_BR.filled);
+        assert_eq!(GRAY_BAR_STEPS, 10);
+        assert_eq!(GRAY_BAR_STEP_SIZE, 5.0);
+        assert_eq!(GRAY_BAR_LEFT_X, 2.0);
+        assert_eq!(GRAY_BAR_RIGHT_X, 203.0);
+        assert_eq!(GRAY_BAR_TOP_Y, 28.0);
+        assert_eq!(GRAY_BAR_BOTTOM_Y, 272.0);
+        assert_eq!(MARKER_SIZE, 8.0);
+        assert_eq!((MARKER_TL.x, MARKER_TL.y, MARKER_TL.filled), (3.0, 3.0, true));
+        assert_eq!((MARKER_TR.x, MARKER_TR.y, MARKER_TR.filled), (201.0, 3.0, false));
+        assert_eq!(
+            (MARKER_BL.x, MARKER_BL.y, MARKER_BL.filled),
+            (3.0, 286.915, false)
+        );
+        assert_eq!(
+            (MARKER_BR.x, MARKER_BR.y, MARKER_BR.filled),
+            (201.0, 286.915, false)
+        );
         assert_eq!(CENTER_MARKER_X, 103.0);
         assert_eq!(CENTER_MARKER_Y, 147.0);
+        assert_eq!(CENTER_MARKER_SIZE, 6.0);
+        assert_eq!(SKIPPED_ROW, 6);
+        assert_eq!(SKIPPED_COL, 2);
     }
 }
