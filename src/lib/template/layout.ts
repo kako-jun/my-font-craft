@@ -3,7 +3,8 @@
 // （cli/ の build.rs が同じ JSON から定数を生成する）が同じ定義から値を得る。
 // 幾何の数値を変えるときは layout.json だけを直すこと。ここに数値リテラルを
 // 戻すと Rust 側と再び二重管理になる。
-import def from './layout.json';
+// Node（tsx / playwright）でも読めるよう import attribute を付ける
+import def from './layout.json' with { type: 'json' };
 
 // 1mm = 2.83465pt (72dpi / 25.4mm)
 const MM_TO_PT = 72 / 25.4;

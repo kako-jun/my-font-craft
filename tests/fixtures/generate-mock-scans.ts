@@ -66,6 +66,7 @@ import {
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
+  LAYOUT_ID,
   isSkippedCell,
   gridToCharIndex,
 } from '../../src/lib/template/layout';
@@ -312,6 +313,7 @@ export async function generatePage(
   ctx.fillText(`Page ${pageIdx + 1}/${totalPages}`, px(80), px(14));
 
   // QRコード（#91: v:3 + s フラグ必須。mock はひらがなのみ。
+  // #147: レイアウト識別子 layout も必須（読み取り側が照合する）。
   // metrics ページは chars ペイロード（#96 リトライPDF形式）で上書きする）
   const qrData =
     qrDataOverride ??
@@ -322,6 +324,7 @@ export async function generatePage(
       t: totalPages,
       m: 2,
       s: 'h',
+      layout: LAYOUT_ID,
     });
   try {
     const qrBuffer = await QRCode.toBuffer(qrData, {
@@ -607,6 +610,7 @@ export async function generateMetricsScans(outputDir: string): Promise<string[]>
     t: 1,
     m: 2,
     chars: METRICS_PAGE_CHARS,
+    layout: LAYOUT_ID,
   });
   const buffer = await generatePage(0, METRICS_PAGE_CHARS, undefined, qrData);
   const filepath = path.join(outputDir, 'page-01-metrics.png');
