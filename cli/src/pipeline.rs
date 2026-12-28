@@ -64,6 +64,10 @@ pub struct ProcessResult {
     /// QR ペイロードの `chars` 配列（リトライ用 PDF のみ）。Issue #96。
     /// 非 None かつ非空のとき、scanner 側はこれを優先し `char_selection` の解決を要求しない。
     pub qr_chars: Option<Vec<String>>,
+    /// QR のレイアウト識別子（`layout`）が現行と一致しない／無いときのエラー文（Issue #147）。
+    /// ページ単位のエラーとして scanner 側が利用者へ出す。`None` は照合 OK
+    /// （または QR 自体が読めなかった場合で、その経路は page_number 欠落で別に扱う）。
+    pub layout_error: Option<String>,
     pub cells: Vec<ProcessedCell>,
     pub corrected_image: Vec<u8>, // 補正後画像のRGBA
     pub corrected_width: u32,
@@ -423,7 +427,9 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
         Ok(data) => {
             log!("  QRデータ: {data}");
             let parsed = parse_qr_payload(&data);
-            if parsed.is_empty() {
+            if let Some(err) = &parsed.layout_error {
+                log!("  ⚠ レイアウト識別子エラー: {err}");
+            } else if parsed.is_empty() {
                 let preview: String = data.chars().take(80).collect();
                 log!("  ⚠ v:3 JSON として認識できませんでした（p/v/s いずれか欠落または不正）: {preview}");
             }
@@ -438,6 +444,7 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
     let total_pages = qr_info.total;
     let char_selection = qr_info.selection;
     let qr_chars = qr_info.chars;
+    let layout_error = qr_info.layout_error;
 
     // ステップ7.5: ホワイトバランス補正
     log!("=== ホワイトバランス補正 ===");
@@ -550,6 +557,7 @@ pub fn process_image_bytes(bytes: &[u8]) -> Result<ProcessResult, String> {
         total_pages,
         char_selection,
         qr_chars,
+        layout_error,
         cells,
         corrected_image,
         corrected_width,
@@ -568,6 +576,10 @@ struct QrInfo {
     /// リトライ用 PDF の `chars` 配列（Issue #96）。
     /// 各要素は単一文字（`chars().count() == 1`）の `String`。
     chars: Option<Vec<String>>,
+    /// レイアウト識別子（`layout`）の照合エラー（Issue #147）。
+    /// 識別子が無い・現行と違う場合に、その理由と「テンプレートを再生成してください」
+    /// を含む文が入る。この場合 page/total/selection/chars は使わない（全て None）。
+    layout_error: Option<String>,
 }
 
 impl QrInfo {
@@ -577,6 +589,7 @@ impl QrInfo {
             total: None,
             selection: None,
             chars: None,
+            layout_error: None,
         }
     }
 
@@ -585,18 +598,22 @@ impl QrInfo {
             && self.total.is_none()
             && self.selection.is_none()
             && self.chars.is_none()
+            && self.layout_error.is_none()
     }
 }
 
 /// QRデータからページ情報・文字セット選択フラグ・文字リストを抽出する（v:3 のみサポート）
 ///
-/// 形式: JSON `{"p":"mfc","v":3,"pg":N,"t":M,"m":2,"s":"<flag>"}`
-///       または `{"p":"mfc","v":3,"pg":N,"t":M,"m":2,"chars":["a","b",...]}` (リトライ用 PDF, Issue #96)
+/// 形式: JSON `{"p":"mfc","v":3,"pg":N,"t":M,"m":2,"s":"<flag>","layout":"v4"}`
+///       または `{"p":"mfc","v":3,"pg":N,"t":M,"m":2,"chars":["a","b",...],"layout":"v4"}` (リトライ用 PDF, Issue #96)
 /// - `p` が "mfc" かつ `v` が 3 かつ (`s` が非空 OR `chars` が非空配列) のとき各要素を返す。
 /// - 上記いずれも満たさない場合は全て `None`（後方互換なし、Issue #91/#96）。
 /// - `s` が空文字列 `""` の場合は不正として扱う。
 /// - `chars` 配列の要素が単一文字でない（空文字、複数文字、文字列以外）が混在した場合は
 ///   chars 全体を `None` にする。
+/// - レイアウト識別子 `layout` が現行（layout::LAYOUT_ID）と一致しない、または
+///   欠けている場合は、他の要素が揃っていても `layout_error` のみを返す
+///   （互換経路は作らない、Issue #147）。旧版テンプレートの検知が目的。
 fn parse_qr_payload(data: &str) -> QrInfo {
     let trimmed = data.trim();
 
@@ -628,6 +645,28 @@ fn parse_qr_payload(data: &str) -> QrInfo {
             });
 
         if product_ok && version_ok && (selection.is_some() || chars.is_some()) {
+            // レイアウト識別子の照合（Issue #147）: 不一致・欠落はページ単位のエラー。
+            match v.get("layout").and_then(|x| x.as_str()) {
+                Some(id) if id == crate::layout::LAYOUT_ID => {}
+                Some(other) => {
+                    return QrInfo {
+                        layout_error: Some(format!(
+                            "テンプレートのレイアウトが一致しません（QR の layout は \"{other}\"、現行は \"{}\"）。テンプレートを再生成してください",
+                            crate::layout::LAYOUT_ID
+                        )),
+                        ..QrInfo::empty()
+                    };
+                }
+                None => {
+                    return QrInfo {
+                        layout_error: Some(
+                            "QR にレイアウト識別子（layout）がありません。古い版のテンプレートの可能性があります。テンプレートを再生成してください"
+                                .to_string(),
+                        ),
+                        ..QrInfo::empty()
+                    };
+                }
+            }
             let page = v
                 .get("pg")
                 .and_then(|x| x.as_u64())
@@ -641,6 +680,7 @@ fn parse_qr_payload(data: &str) -> QrInfo {
                 total,
                 selection,
                 chars,
+                layout_error: None,
             };
         }
     }
@@ -655,12 +695,13 @@ mod qr_parse_tests {
     #[test]
     fn v3_json_basic() {
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2,"s":"h"}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2,"s":"h","layout":"v4"}"#),
             QrInfo {
                 page: Some(1),
                 total: Some(2),
                 selection: Some("h".to_string()),
-                chars: None
+                chars: None,
+                layout_error: None
             },
         );
     }
@@ -668,12 +709,13 @@ mod qr_parse_tests {
     #[test]
     fn v3_json_all_sets() {
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":3,"t":10,"m":2,"s":"hkaj"}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":3,"t":10,"m":2,"s":"hkaj","layout":"v4"}"#),
             QrInfo {
                 page: Some(3),
                 total: Some(10),
                 selection: Some("hkaj".to_string()),
-                chars: None
+                chars: None,
+                layout_error: None
             },
         );
     }
@@ -681,12 +723,13 @@ mod qr_parse_tests {
     #[test]
     fn v3_json_with_whitespace() {
         assert_eq!(
-            parse_qr_payload("  {\"p\":\"mfc\",\"v\":3,\"pg\":5,\"t\":7,\"s\":\"hk\"}  "),
+            parse_qr_payload("  {\"p\":\"mfc\",\"v\":3,\"pg\":5,\"t\":7,\"s\":\"hk\",\"layout\":\"v4\"}  "),
             QrInfo {
                 page: Some(5),
                 total: Some(7),
                 selection: Some("hk".to_string()),
-                chars: None
+                chars: None,
+                layout_error: None
             },
         );
     }
@@ -731,12 +774,13 @@ mod qr_parse_tests {
     fn v3_overflow_u32() {
         // u32::MAX 超の値は try_from で弾かれて None になる
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":4294967296,"t":2,"s":"h"}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":4294967296,"t":2,"s":"h","layout":"v4"}"#),
             QrInfo {
                 page: None,
                 total: Some(2),
                 selection: Some("h".to_string()),
-                chars: None
+                chars: None,
+                layout_error: None
             },
         );
     }
@@ -747,12 +791,13 @@ mod qr_parse_tests {
     fn v3_chars_only_accepted() {
         // chars だけ・s なしでも受理される（リトライ用 PDF の最小ケース）
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"chars":["あ","い","う"]}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"chars":["あ","い","う"],"layout":"v4"}"#),
             QrInfo {
                 page: Some(1),
                 total: Some(1),
                 selection: None,
                 chars: Some(vec!["あ".to_string(), "い".to_string(), "う".to_string()]),
+                layout_error: None
             },
         );
     }
@@ -761,12 +806,13 @@ mod qr_parse_tests {
     fn v3_chars_and_s_both_accepted() {
         // chars と s 両方ありなら両方取れる
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":2,"t":3,"m":2,"s":"h","chars":["a","b"]}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":2,"t":3,"m":2,"s":"h","chars":["a","b"],"layout":"v4"}"#),
             QrInfo {
                 page: Some(2),
                 total: Some(3),
                 selection: Some("h".to_string()),
                 chars: Some(vec!["a".to_string(), "b".to_string()]),
+                layout_error: None
             },
         );
     }
@@ -811,12 +857,13 @@ mod qr_parse_tests {
     fn v3_chars_empty_array_but_s_present_keeps_s() {
         // chars が空配列でも s があるなら受理（chars だけ None）
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"s":"h","chars":[]}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"s":"h","chars":[],"layout":"v4"}"#),
             QrInfo {
                 page: Some(1),
                 total: Some(1),
                 selection: Some("h".to_string()),
-                chars: None
+                chars: None,
+                layout_error: None
             },
         );
     }
@@ -825,12 +872,13 @@ mod qr_parse_tests {
     fn v3_chars_with_surrogate_pair_accepted() {
         // サロゲートペア (U+1F600 等) は Rust の `chars()` でも 1 要素扱いなので受理される
         assert_eq!(
-            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"chars":["😀"]}"#),
+            parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"chars":["😀"],"layout":"v4"}"#),
             QrInfo {
                 page: Some(1),
                 total: Some(1),
                 selection: None,
                 chars: Some(vec!["😀".to_string()]),
+                layout_error: None
             },
         );
     }
@@ -849,6 +897,47 @@ mod qr_parse_tests {
     fn v1_plain_text_rejected() {
         // v:1 プレーンテキストは後方互換なしで拒否
         assert_eq!(parse_qr_payload("mfc:1/3"), QrInfo::empty());
+    }
+
+    // ── Issue #147: レイアウト識別子（layout）の照合 ──
+
+    #[test]
+    fn layout_missing_is_error() {
+        // layout が無い = #147 以前のテンプレート。他の要素が揃っていても
+        // layout_error のみを返し、ページ情報は使わせない
+        let info = parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2,"s":"h"}"#);
+        assert_eq!(info.page, None);
+        assert_eq!(info.total, None);
+        assert_eq!(info.selection, None);
+        assert_eq!(info.chars, None);
+        let err = info.layout_error.expect("layout_error があるはず");
+        assert!(err.contains("再生成"), "エラー文: {err}");
+    }
+
+    #[test]
+    fn layout_unknown_is_error() {
+        // 未知の識別子は不一致としてエラー（互換経路なし）
+        let info = parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2,"s":"h","layout":"v9"}"#);
+        assert_eq!(info.page, None);
+        let err = info.layout_error.expect("layout_error があるはず");
+        assert!(err.contains("v9"), "エラー文に相手の識別子を含む: {err}");
+        assert!(err.contains("再生成"), "エラー文: {err}");
+    }
+
+    #[test]
+    fn layout_non_string_is_error() {
+        // 文字列でない layout は「欠落」側でエラーにする
+        let info = parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":2,"m":2,"s":"h","layout":4}"#);
+        assert!(info.layout_error.is_some());
+        assert_eq!(info.page, None);
+    }
+
+    #[test]
+    fn layout_mismatch_with_chars_is_error() {
+        // chars 形式（リトライ用 PDF）でも照合は同じ
+        let info = parse_qr_payload(r#"{"p":"mfc","v":3,"pg":1,"t":1,"m":2,"chars":["あ"],"layout":"v3"}"#);
+        assert!(info.layout_error.is_some());
+        assert_eq!(info.chars, None);
     }
 }
 
@@ -1912,6 +2001,7 @@ mod image_ops_tests {
             total_pages: Some(1),
             char_selection: None,
             qr_chars: None,
+            layout_error: None,
             cells: vec![cell],
             corrected_image: vec![],
             corrected_width: 0,
@@ -1928,6 +2018,7 @@ mod image_ops_tests {
                 "corrected_height",
                 "corrected_image",
                 "corrected_width",
+                "layout_error",
                 "page_number",
                 "qr_chars",
                 "total_pages"

@@ -1,5 +1,9 @@
 // テンプレートレイアウト定数（mm単位）
-// TypeScript layout.ts からの移植 + #33 新マーカー位置
+// 幾何定数の正本は `src/lib/template/layout.json`（Issue #147）で、TS 側
+// （src/lib/template/layout.ts）と共有する。このファイルの共有定数は
+// build.rs が JSON から生成した `layout_consts.rs` を include したもの。
+// 数値を変えるときは layout.json だけを直すこと（ここにリテラルを戻すと
+// TS 側と再び二重管理になる）。
 
 // DPI
 pub const DPI: f64 = 300.0;
@@ -9,40 +13,30 @@ pub fn mm_to_px(mm: f64) -> f64 {
     mm * DPI / 25.4
 }
 
-// 用紙（mm）
-pub const PAGE_WIDTH: f64 = 210.0;
-pub const PAGE_HEIGHT: f64 = 297.0;
-pub const MARGIN: f64 = 10.0;
+#[derive(Debug, Clone, Copy)]
+pub struct MarkerDef {
+    pub x: f64,
+    pub y: f64,
+    pub filled: bool,
+}
 
-// ヘッダー
-pub const HEADER_HEIGHT: f64 = 7.0;
+// layout.json から生成される共有定数:
+// LAYOUT_ID, PAGE_WIDTH, PAGE_HEIGHT, MARGIN, HEADER_HEIGHT,
+// BODY_START_X, BODY_START_Y, COLS, ROWS, COL_WIDTH, ROW_HEIGHT,
+// CELL_SIZE, UNUSED_HEIGHT, CELL_GAP, SAMPLE_WIDTH,
+// FRAME_LINE_WIDTH, CELL_CROP_MARGIN, UNITS_PER_EM, EMBOX_BOTTOM_Y,
+// TICK_LENGTH, TICK_LINE_WIDTH, QR_X, QR_Y, QR_SIZE,
+// GRAY_BAR_STEPS, GRAY_BAR_STEP_SIZE, GRAY_BAR_LEFT_X, GRAY_BAR_RIGHT_X,
+// GRAY_BAR_TOP_Y, GRAY_BAR_BOTTOM_Y, MARKER_SIZE,
+// MARKER_TL, MARKER_TR, MARKER_BL, MARKER_BR,
+// CENTER_MARKER_X, CENTER_MARKER_Y, CENTER_MARKER_SIZE,
+// SKIPPED_ROW, SKIPPED_COL
+include!(concat!(env!("OUT_DIR"), "/layout_consts.rs"));
 
-// 本文領域
-pub const BODY_START_X: f64 = 10.0; // = MARGIN
-pub const BODY_START_Y: f64 = 28.0;
-
-// グリッド
-pub const COLS: usize = 4;
-pub const ROWS: usize = 12;
 /// 中心マーカーが1セル分を占有するため 4×12 - 1 = 47
 pub const CHARS_PER_PAGE: usize = COLS * ROWS - 1;
-/// 中心マーカーに占有されるセル位置
-pub const SKIPPED_ROW: usize = 6;
-pub const SKIPPED_COL: usize = 2;
-pub const COL_WIDTH: f64 = 47.0;
-pub const ROW_HEIGHT: f64 = 20.0;
-
-// マス
-pub const CELL_SIZE: f64 = 15.0;
-/// 「使わない」欄の高さ（マスの外枠の直下に隣接する黒枠）
-pub const UNUSED_HEIGHT: f64 = 3.0;
-pub const CELL_GAP: f64 = 2.0;
-pub const SAMPLE_WIDTH: f64 = 10.0;
 
 // ── テンプレ v4（#142）: 完全モノクロ・黒枠のみ ──
-
-/// 黒枠の線幅（mm）。公称の枠位置を中心に引く。太くして切り出しの吸着を安定させる
-pub const FRAME_LINE_WIDTH: f64 = 0.4;
 
 /// 黒枠の内側の一辺（mm）= グリフとみなす領域（線の内縁同士の距離）。
 /// 黒枠の内側にはガイド（十字・ベースライン・内枠）を一切置かない
@@ -50,40 +44,30 @@ pub const GLYPH_BOX_SIZE: f64 = CELL_SIZE - FRAME_LINE_WIDTH;
 
 // ── セル→em 固定変換（#111 / #142 で黒枠内側基準に更新） ──
 
-/// セル切り出しマージン（mm）。マスの公称位置（枠線の中心）からこの幅だけ内側を crop する。
-/// 枠線の内縁は公称位置の 0.2mm 内側にあるので、crop は枠の内縁から 0.2mm 内側から始まる。
-/// セルごとに黒枠の4辺へ吸着してから切り出す（#143、cli/src/frame.rs）ので、ページ全体の
-/// 補正残差（mid-page で 0.5〜1mm、#34）を見込んだ余裕は要らない。残る余裕は枠線の滲み・
-/// 検出の誤差ぶん（約 0.2mm）だけ。
-/// cell.rs の extract_cell_image_raw と vectorizer.rs の固定変換で共有する
-/// （crop の物理寸法が変換の前提になるため、二重管理禁止）。
-pub const CELL_CROP_MARGIN: f64 = 0.4;
-
 /// セル切り出しの一辺（mm）= 14.2mm
+/// （CELL_CROP_MARGIN は layout.json 由来。マスの公称位置（枠線の中心）から
+/// その幅だけ内側を crop する。枠線の内縁は公称位置の 0.2mm 内側にあるので、
+/// crop は枠の内縁から 0.2mm 内側から始まる。セルごとに黒枠の4辺へ吸着して
+/// から切り出す（#143、cli/src/frame.rs）ので、ページ全体の補正残差
+/// （mid-page で 0.5〜1mm、#34）を見込んだ余裕は要らない。残る余裕は枠線の
+/// 滲み・検出の誤差ぶん（約 0.2mm）だけ。cell.rs の extract_cell_image_raw と
+/// vectorizer.rs の固定変換で共有する（crop の物理寸法が変換の前提になるため、
+/// 二重管理禁止））
 pub const CELL_CROP_SIZE: f64 = CELL_SIZE - CELL_CROP_MARGIN * 2.0;
-
-/// 黒枠の内側下端が写る em Y 座標。
-/// CJK フォントの ideographic embox 慣例（1000 upm で embox 下端 = -120）に合わせる。
-/// descender(-200) の内側に収まり、枠の内側上端は -120 + 1000 = 880（ascender 800 の少し上）。
-/// 根拠の詳細は docs/font-generation.md。
-pub const EMBOX_BOTTOM_Y: f64 = -120.0;
-
-/// em-square の一辺（units）。黒枠の内側 GLYPH_BOX_SIZE がこれに写る
-pub const UNITS_PER_EM: f64 = 1000.0;
 
 /// ベースライン目盛りの位置: 黒枠の内側下端からの高さ（mm）。
 /// この高さが em の y=0（ベースライン）に写る:
 /// -EMBOX_BOTTOM_Y / (UNITS_PER_EM / GLYPH_BOX_SIZE) = 120 / (1000 / 14.6) = 1.752mm
 /// （関係式は vectorizer.rs のテストで固定）
+/// EMBOX_BOTTOM_Y は layout.json 由来: 黒枠の内側下端が写る em Y 座標。
+/// CJK フォントの ideographic embox 慣例（1000 upm で embox 下端 = -120）に
+/// 合わせる。descender(-200) の内側に収まり、枠の内側上端は -120 + 1000 = 880
+/// （ascender 800 の少し上）。根拠の詳細は docs/font-generation.md。
 pub const BASELINE_TICK_OFFSET_MM: f64 = -EMBOX_BOTTOM_Y * GLYPH_BOX_SIZE / UNITS_PER_EM;
-
-/// 目盛りの長さ（mm）。マス間の隙間（CELL_GAP=2mm、枠線を除いて 1.6mm）に収まる長さ
-pub const TICK_LENGTH: f64 = 1.0;
-/// 目盛りの線幅（mm）
-pub const TICK_LINE_WIDTH: f64 = 0.25;
 
 // ── 「使わない」欄の書き込み判定（#142） ──
 // 値はいずれも初期値。正式な実測は #141 の合成ハーネスで行う。
+// （読み取り側だけの判定しきい値なので layout.json には入れない）
 
 /// 欄の内側を判定する範囲の内寄せ幅（mm）。公称の欄位置（枠線の中心）から内側へ。
 /// 線の半幅 0.2mm + 枠への吸着（#143）後の残差・滲みの余裕 0.3mm。欄の高さ 3mm に対して
@@ -101,49 +85,13 @@ pub const UNUSED_INK_DENSITY_MIN: f64 = 0.25;
 /// 塵・点状ノイズは超えない
 pub const UNUSED_INK_AREA_MIN: f64 = 0.03;
 
-// QRコード
-pub const QR_X: f64 = 20.0;
-pub const QR_Y: f64 = 267.0;
-pub const QR_SIZE: f64 = 15.0;
-
-// グレースケールバー（マーカー quiet zone を避けて配置）
-// 最も黒い step(0) がマーカー探索領域(25%)の端に来るよう、本文開始位置から描画
-pub const GRAY_BAR_STEPS: usize = 10;
-pub const GRAY_BAR_STEP_SIZE: f64 = 5.0;
-pub const GRAY_BAR_LEFT_X: f64 = 2.0;
-pub const GRAY_BAR_RIGHT_X: f64 = 203.0;
-pub const GRAY_BAR_TOP_Y: f64 = 28.0;    // BODY_START_Y に合わせる（マーカー下端から17mm）
-pub const GRAY_BAR_BOTTOM_Y: f64 = 272.0;
-
-// 四隅マーカー（#33 新マーカー位置）
-pub const MARKER_SIZE: f64 = 8.0;
-
-#[derive(Debug, Clone, Copy)]
-pub struct MarkerDef {
-    pub x: f64,
-    pub y: f64,
-    pub filled: bool,
-}
-
-pub const MARKER_TL: MarkerDef = MarkerDef { x: 3.0, y: 3.0, filled: true };
-pub const MARKER_TR: MarkerDef = MarkerDef { x: 201.0, y: 3.0, filled: false };
-// 下側マーカーは用紙端に近すぎると印刷時に見切れるため、
-// マーカー下端(y+8mm)が用紙下端(297mm)より約2mm上に来る位置にする
-pub const MARKER_BL: MarkerDef = MarkerDef { x: 3.0, y: 286.915, filled: false };
-pub const MARKER_BR: MarkerDef = MarkerDef { x: 201.0, y: 286.915, filled: false };
-
-/// 中心マーカー（検証・レンズ歪み検出用、塗りつぶし四角）
-/// 4隅マーカー中心の幾何学的中心 = (106, 150) に合わせる
-pub const CENTER_MARKER_X: f64 = 103.0; // 106 - SIZE/2
-pub const CENTER_MARKER_Y: f64 = 147.0; // 150 - SIZE/2
-pub const CENTER_MARKER_SIZE: f64 = 6.0;
-
 /// 四隅マーカー中心座標（mm）
 pub fn marker_center(m: &MarkerDef) -> (f64, f64) {
     (m.x + MARKER_SIZE / 2.0, m.y + MARKER_SIZE / 2.0)
 }
 
 /// 中心マーカー中心座標（mm）
+/// （検証・レンズ歪み検出用、塗りつぶし四角。4隅マーカー中心の幾何学的中心 = (106, 150)）
 pub fn center_marker_center() -> (f64, f64) {
     (CENTER_MARKER_X + CENTER_MARKER_SIZE / 2.0, CENTER_MARKER_Y + CENTER_MARKER_SIZE / 2.0)
 }
@@ -297,5 +245,34 @@ mod tests {
         assert!(!is_skipped_cell(6, 1));
         assert!(!is_skipped_cell(0, 0));
         assert!(!is_skipped_cell(11, 3));
+    }
+
+    #[test]
+    fn layout_id_is_v4() {
+        // テンプレ v4（#142）。QR の `layout` と照合される識別子
+        assert_eq!(LAYOUT_ID, "v4");
+    }
+
+    #[test]
+    fn generated_consts_match_template_v4() {
+        // layout.json（正本）から生成された値が v4 の幾何と一致することの固定。
+        // 値を変えるときは layout.json と docs/template-spec.md を一緒に直す。
+        assert_eq!(PAGE_WIDTH, 210.0);
+        assert_eq!(PAGE_HEIGHT, 297.0);
+        assert_eq!(COLS, 4);
+        assert_eq!(ROWS, 12);
+        assert_eq!(CELL_SIZE, 15.0);
+        assert_eq!(FRAME_LINE_WIDTH, 0.4);
+        assert_eq!(GLYPH_BOX_SIZE, 14.6);
+        assert_eq!(QR_X, 20.0);
+        assert_eq!(QR_Y, 267.0);
+        assert_eq!(QR_SIZE, 15.0);
+        assert_eq!(MARKER_TL.x, 3.0);
+        assert_eq!(MARKER_TL.y, 3.0);
+        assert!(MARKER_TL.filled);
+        assert_eq!(MARKER_BL.y, 286.915);
+        assert!(!MARKER_BR.filled);
+        assert_eq!(CENTER_MARKER_X, 103.0);
+        assert_eq!(CENTER_MARKER_Y, 147.0);
     }
 }

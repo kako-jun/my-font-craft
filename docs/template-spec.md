@@ -116,9 +116,11 @@
 長さ 1.0mm は、マス間の隙間 2mm から枠線の半幅 0.2mm×2 を引いた 1.6mm に収まり、隣のマスの
 枠や「使わない」欄に触れない。
 
-レイアウト定数の正本: `src/lib/template/layout.ts` の `FRAME_LINE_WIDTH`・`GLYPH_BOX_SIZE`・
-`BASELINE_TICK_OFFSET`・`TICK_LENGTH`・`TICK_LINE_WIDTH`、Rust 側は `cli/src/layout.rs`
-（両者を一致させる）。ベースライン位置と em マップの関係式は `cli/src/vectorizer.rs` のテストで固定している。
+レイアウト定数の正本: `src/lib/template/layout.json` の1つだけ（Issue #147）。
+TS 側（`src/lib/template/layout.ts`）は JSON を読み、Rust 側は `cli/build.rs` が同じ
+JSON から `cli/src/layout.rs` の定数を生成する（`FRAME_LINE_WIDTH`・`GLYPH_BOX_SIZE`・
+`BASELINE_TICK_OFFSET`・`TICK_LENGTH`・`TICK_LINE_WIDTH` 等。導出値は各言語側で
+関係式から計算する）。ベースライン位置と em マップの関係式は `cli/src/vectorizer.rs` のテストで固定している。
 
 ### 「使わない」欄
 
@@ -251,19 +253,27 @@
   "pg": 3,
   "t": 51,
   "m": 2,
-  "s": "hkaj"
+  "s": "hkaj",
+  "layout": "v4"
 }
 ```
 
-| キー  | 意味                                                           |
-| ----- | -------------------------------------------------------------- |
-| p     | project識別子（"mfc" = MyFontCraft）                           |
-| v     | version（現行: 3）                                             |
-| pg    | page番号                                                       |
-| t     | total pages                                                    |
-| m     | マス数/文字                                                    |
-| s     | 文字セット選択フラグ（'h'/'k'/'a'/'j' を選択順に結合）         |
-| chars | リトライ用 PDF のみ。各要素が単一文字の文字列配列（Issue #96） |
+| キー   | 意味                                                           |
+| ------ | -------------------------------------------------------------- |
+| p      | project識別子（"mfc" = MyFontCraft）                           |
+| v      | version（現行: 3）                                             |
+| pg     | page番号                                                       |
+| t      | total pages                                                    |
+| m      | マス数/文字                                                    |
+| s      | 文字セット選択フラグ（'h'/'k'/'a'/'j' を選択順に結合）         |
+| chars  | リトライ用 PDF のみ。各要素が単一文字の文字列配列（Issue #96） |
+| layout | レイアウト識別子（現行: "v4"、Issue #147）                     |
+
+**レイアウト識別子 `layout`** (Issue #147):
+幾何の正本 `src/lib/template/layout.json` の `id` をそのまま入れる。読み取り側は
+現行の識別子と照合し、**不一致・未知の識別子・欠落は、そのページをエラーとして
+返す**（「テンプレートを再生成してください」と明示する。互換経路は作らない）。
+識別子が変わるのは、座標・幾何が変わるテンプレート改版のときだけ。
 
 **v:3 ペイロードは `s` または `chars` のいずれかを持つ**:
 

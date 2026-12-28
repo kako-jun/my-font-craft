@@ -242,6 +242,18 @@ export async function processImages(
       `file="${fileName}" ok corrected=${wasmResult.corrected_width}x${wasmResult.corrected_height}`,
     );
 
+    // Issue #147: レイアウト識別子の不一致・欠落はページ単位のエラーにする。
+    // QR 自体は読めているので「読み取れませんでした」とは言わず、
+    // 再生成が必要なことを明示する（Rust 側のエラー文をそのまま出す）。
+    if (wasmResult.layout_error) {
+      scanLog('qr', `file="${fileName}" 失敗: ${wasmResult.layout_error}`, 'error');
+      callbacks.onMessage({
+        type: 'error',
+        text: `画像 ${fi + 1}: ${wasmResult.layout_error}`,
+      });
+      continue;
+    }
+
     const pageNumber = wasmResult.page_number;
     if (!pageNumber) {
       scanLog('qr', `file="${fileName}" 失敗: QR からページ番号を取得できない`, 'error');
