@@ -27,11 +27,20 @@ pub fn build_info() -> String {
 ///
 /// 入力: JPEG/PNGの生バイト列
 /// 出力: ProcessResult をJSON化した JsValue
+///
+/// Option の None は null としてシリアライズする（serialize_missing_as_null）。
+/// 既定では undefined になり、TS 側の型宣言（`layout_error: string | null` 等）と
+/// 食い違ううえ、「フィールド自体が無い＝古い wasm ビルド」と区別できなくなる
+/// （stale wasm ガード #110 / #147 が現行ビルドでも誤発火する）。
+/// フィールドの欠落（undefined）は古いビルドの出力だけに現れる。
 #[wasm_bindgen]
 pub fn process_image(image_bytes: &[u8]) -> Result<JsValue, JsValue> {
+    use serde::Serialize;
     let result = pipeline::process_image_bytes(image_bytes)
         .map_err(|e| JsValue::from_str(&e))?;
-    serde_wasm_bindgen::to_value(&result)
+    let serializer = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true);
+    result
+        .serialize(&serializer)
         .map_err(|e| JsValue::from_str(&format!("シリアライズエラー: {e}")))
 }
 

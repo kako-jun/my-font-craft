@@ -178,6 +178,34 @@ export function warnIfQualityMissing(
   return true;
 }
 
+/**
+ * QR のレイアウト識別子エラー（Issue #147）を結果から取り出す。
+ * 非空文字列のときだけエラー文を返し、それ以外（null = 照合 OK）は null。
+ */
+export function layoutErrorOf(result: { layout_error?: string | null }): string | null {
+  return typeof result.layout_error === 'string' && result.layout_error.length > 0
+    ? result.layout_error
+    : null;
+}
+
+/**
+ * stale wasm ガード（#147、#110 の quality と同水準）: layout_error フィールド
+ * 自体が欠落（undefined）していたら、旧テンプレートの検知が黙って無効化される
+ * ため、error ログで気づけるようにする。欠落があれば true を返す。
+ */
+export function warnIfLayoutErrorMissing(
+  result: { layout_error?: string | null },
+  pageLabel: string,
+): boolean {
+  if (result.layout_error !== undefined) return false;
+  scanLog(
+    'qr',
+    `${pageLabel} layout_error フィールドが欠落しています（古い wasm ビルドの可能性。npm run wasm:build を実行してください）`,
+    'error',
+  );
+  return true;
+}
+
 // メイン処理
 export async function processImages(
   files: File[],
@@ -241,6 +269,20 @@ export async function processImages(
       'perspective',
       `file="${fileName}" ok corrected=${wasmResult.corrected_width}x${wasmResult.corrected_height}`,
     );
+
+    // Issue #147: レイアウト識別子の不一致・欠落はページ単位のエラーにする。
+    // QR 自体は読めているので「読み取れませんでした」とは言わず、
+    // 再生成が必要なことを明示する（Rust 側のエラー文をそのまま出す）。
+    warnIfLayoutErrorMissing(wasmResult, `file="${fileName}"`);
+    const layoutError = layoutErrorOf(wasmResult);
+    if (layoutError) {
+      scanLog('qr', `file="${fileName}" 失敗: ${layoutError}`, 'error');
+      callbacks.onMessage({
+        type: 'error',
+        text: `画像 ${fi + 1}: ${layoutError}`,
+      });
+      continue;
+    }
 
     const pageNumber = wasmResult.page_number;
     if (!pageNumber) {

@@ -28,6 +28,7 @@ import {
   CENTER_MARKER_X,
   CENTER_MARKER_Y,
   CENTER_MARKER_SIZE,
+  LAYOUT_ID,
   isSkippedCell,
   gridToCharIndex,
   getCellPosition,
@@ -204,13 +205,16 @@ async function generateTemplatePDFFromChars(
       });
     }
 
-    // QRコード (v:3 — Issue #91: 文字セット選択情報 `s` を追加)
+    // QRコード (v:3 — Issue #91: 文字セット選択情報 `s` を追加、
+    // Issue #147: レイアウト識別子 `layout` を追加。読み取り側が照合し、
+    // 不一致・欠落はそのページをエラーにする)
     const qrPayload: Record<string, unknown> = {
       p: 'mfc',
       v: 3,
       pg: pageIdx + 1,
       t: totalPages,
       m: 2,
+      layout: LAYOUT_ID,
     };
     if (selection) {
       qrPayload.s = selectionToFlag(selection);

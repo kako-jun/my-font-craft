@@ -114,6 +114,14 @@ export interface WasmProcessResult {
    * 非 null かつ非空ならこれを優先して文字リストとして使う。
    */
   qr_chars: string[] | null;
+  /**
+   * QR のレイアウト識別子（`layout`）の照合エラー（Issue #147）。
+   * 非 null ならそのページはエラー（テンプレート再生成が必要）。
+   * 古い wasm ビルドの出力には存在しないため optional 扱いにし、
+   * 欠落時は processor.ts の warnIfLayoutErrorMissing が警告する
+   * （quality と同じ信頼境界の可視化）
+   */
+  layout_error?: string | null;
   cells: WasmProcessedCell[];
   corrected_image: number[]; // RGBA raw bytes
   corrected_width: number;

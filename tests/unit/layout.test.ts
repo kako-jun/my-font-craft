@@ -119,46 +119,89 @@ describe('layout: skipped cell', () => {
   });
 });
 
-describe('layout: TS と Rust の定数が一致する (#142)', () => {
-  // 二重管理されている定数（テンプレ描画 = TS、切り出し・em 変換 = Rust）の drift 検知。
-  // Rust 側の `pub const NAME: f64 = 数値;`（数値リテラル）を読み、TS 側の値と比べる。
-  const rust = fs.readFileSync(path.join(__dirname, '../../cli/src/layout.rs'), 'utf8');
-  const rustConst = (name: string): number => {
-    const m = rust.match(new RegExp(`pub const ${name}: (?:f64|usize) = (-?[0-9.]+);`));
-    expect(m, `cli/src/layout.rs に ${name} が数値リテラルで無い`).not.toBeNull();
-    return Number(m![1]);
-  };
+describe('layout: 単一定義 layout.json と一致する (#147)', () => {
+  // 幾何定数の正本は src/lib/template/layout.json の1つだけ。
+  // TS (layout.ts) は JSON を読み、Rust (cli/src/layout.rs) は build.rs が
+  // 同じ JSON から定数を生成する。ここでは TS 側の値が正本と一致することと、
+  // どちらのコードにも数値リテラルが戻っていない（二重管理の再発）ことを固定する。
+  const def = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../src/lib/template/layout.json'), 'utf8'),
+  ) as Record<string, any>;
   const same: Record<string, number> = {
-    CELL_SIZE: L.CELL_SIZE,
-    UNUSED_HEIGHT: L.UNUSED_HEIGHT,
-    CELL_GAP: L.CELL_GAP,
-    SAMPLE_WIDTH: L.SAMPLE_WIDTH,
-    COL_WIDTH: L.COL_WIDTH,
-    ROW_HEIGHT: L.ROW_HEIGHT,
-    BODY_START_X: L.BODY_START_X,
-    BODY_START_Y: L.BODY_START_Y,
-    FRAME_LINE_WIDTH: L.FRAME_LINE_WIDTH,
-    CELL_CROP_MARGIN: L.CELL_CROP_MARGIN,
-    EMBOX_BOTTOM_Y: L.EMBOX_BOTTOM_Y,
-    UNITS_PER_EM: L.UNITS_PER_EM,
-    TICK_LENGTH: L.TICK_LENGTH,
-    TICK_LINE_WIDTH: L.TICK_LINE_WIDTH,
-    COLS: L.COLS,
-    ROWS: L.ROWS,
-    SKIPPED_ROW: L.SKIPPED_ROW,
-    SKIPPED_COL: L.SKIPPED_COL,
+    PAGE_WIDTH: def.page.width,
+    PAGE_HEIGHT: def.page.height,
+    MARGIN: def.page.margin,
+    HEADER_HEIGHT: def.headerHeight,
+    BODY_START_X: def.bodyStart.x,
+    BODY_START_Y: def.bodyStart.y,
+    COLS: def.grid.cols,
+    ROWS: def.grid.rows,
+    COL_WIDTH: def.grid.colWidth,
+    ROW_HEIGHT: def.grid.rowHeight,
+    CELL_SIZE: def.cell.size,
+    UNUSED_HEIGHT: def.cell.unusedHeight,
+    CELL_GAP: def.cell.gap,
+    SAMPLE_WIDTH: def.cell.sampleWidth,
+    FRAME_LINE_WIDTH: def.frameLineWidth,
+    CELL_CROP_MARGIN: def.cellCropMargin,
+    UNITS_PER_EM: def.em.unitsPerEm,
+    EMBOX_BOTTOM_Y: def.em.emboxBottomY,
+    TICK_LENGTH: def.tick.length,
+    TICK_LINE_WIDTH: def.tick.lineWidth,
+    QR_X: def.qr.x,
+    QR_Y: def.qr.y,
+    QR_SIZE: def.qr.size,
+    GRAY_BAR_STEPS: def.grayBar.steps,
+    GRAY_BAR_STEP_SIZE: def.grayBar.stepSize,
+    GRAY_BAR_LEFT_X: def.grayBar.leftX,
+    GRAY_BAR_RIGHT_X: def.grayBar.rightX,
+    GRAY_BAR_TOP_Y: def.grayBar.topY,
+    GRAY_BAR_BOTTOM_Y: def.grayBar.bottomY,
+    MARKER_SIZE: def.marker.size,
+    CENTER_MARKER_X: def.centerMarker.x,
+    CENTER_MARKER_Y: def.centerMarker.y,
+    CENTER_MARKER_SIZE: def.centerMarker.size,
+    SKIPPED_ROW: def.skippedCell.row,
+    SKIPPED_COL: def.skippedCell.col,
   };
-  for (const [name, tsValue] of Object.entries(same)) {
-    it(`${name} は Rust と同じ値`, () => {
-      expect(tsValue).toBe(rustConst(name));
+  for (const [name, jsonValue] of Object.entries(same)) {
+    it(`${name} は layout.json の値と一致する`, () => {
+      expect((L as Record<string, unknown>)[name]).toBe(jsonValue);
     });
   }
 
-  it('ベースライン目盛りの高さ（TS BASELINE_TICK_OFFSET と Rust BASELINE_TICK_OFFSET_MM）は式が同じ', () => {
-    const rustOffset =
-      (-rustConst('EMBOX_BOTTOM_Y') * (rustConst('CELL_SIZE') - rustConst('FRAME_LINE_WIDTH'))) /
-      rustConst('UNITS_PER_EM');
-    expect(L.BASELINE_TICK_OFFSET).toBeCloseTo(rustOffset, 12);
+  it('マーカー定義が layout.json と一致する', () => {
+    for (const key of ['topLeft', 'topRight', 'bottomLeft', 'bottomRight'] as const) {
+      expect(L.MARKERS[key]).toEqual(def.marker[key]);
+    }
+  });
+
+  it('LAYOUT_ID は layout.json の id（テンプレ v4）', () => {
+    expect(L.LAYOUT_ID).toBe(def.id);
+    expect(L.LAYOUT_ID).toBe('v4');
+  });
+
+  it('layout.ts / layout.rs に共有定数の数値リテラルが残っていない', () => {
+    const ts = fs.readFileSync(
+      path.join(__dirname, '../../src/lib/template/layout.ts'),
+      'utf8',
+    );
+    const rust = fs.readFileSync(path.join(__dirname, '../../cli/src/layout.rs'), 'utf8');
+    for (const name of Object.keys(same)) {
+      expect(ts, `layout.ts に ${name} のリテラル定義がある`).not.toMatch(
+        new RegExp(`export const ${name} = -?[0-9]`),
+      );
+      expect(rust, `layout.rs に ${name} のリテラル定義がある`).not.toMatch(
+        new RegExp(`pub const ${name}: (?:f64|usize) = -?[0-9]`),
+      );
+    }
+  });
+
+  it('ベースライン目盛りの高さは layout.json の値から導く関係式と一致する', () => {
+    const offset =
+      (-def.em.emboxBottomY * (def.cell.size - def.frameLineWidth)) / def.em.unitsPerEm;
+    expect(L.BASELINE_TICK_OFFSET).toBeCloseTo(offset, 12);
+    const rust = fs.readFileSync(path.join(__dirname, '../../cli/src/layout.rs'), 'utf8');
     expect(rust).toMatch(
       /BASELINE_TICK_OFFSET_MM: f64 = -EMBOX_BOTTOM_Y \* GLYPH_BOX_SIZE \/ UNITS_PER_EM;/,
     );
