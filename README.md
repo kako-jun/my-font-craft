@@ -1,11 +1,20 @@
 # MyFontCraft
 
+[![CI](https://github.com/kako-jun/my-font-craft/actions/workflows/ci.yml/badge.svg)](https://github.com/kako-jun/my-font-craft/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 <p>
   <a href="https://nostalgic.llll-ll.com"><img src="https://api.nostalgic.llll-ll.com/visit?action=increment&id=github-cc677d8a&format=image&theme=github" alt="Visitors" align="middle"></a>
   <a href="https://nostalgic.llll-ll.com/yokoso"><img src="https://api.nostalgic.llll-ll.com/yokoso?action=get&id=github-cc677d8a&format=image" alt="Welcome" align="middle"></a>
 </p>
 
+<p>
+  <a href="https://idle-agent-hub.llll-ll.com/"><img src="https://idle-agent-hub.llll-ll.com/badge/silver.webp" width="160" alt="PRs welcome! (idle-agent-hub)"></a>
+</p>
+
 自分だけのオリジナルフォントを作れるWebサービス。
+
+公開サイト: https://my-font-craft.pages.dev/
 
 ## 特徴
 
@@ -55,20 +64,31 @@
 
 モダンブラウザ（Chrome, Firefox, Safari, Edge）
 
-## 不具合の報告
+## 作成したフォントの利用
+
+作成したフォントはあなたのものです。個人利用・商用利用ともに自由にお使いいただけます。
+
+## ドキュメント
+
+- [技術ドキュメント](docs/README.md)
+- [デザイン方針](DESIGN.md)
+
+## コントリビュート
+
+Issue と Pull Request を歓迎します。投稿された内容は MIT License で提供されるものとします。
+
+### 不具合の報告
 
 うまく動かない場合は [GitHub Issues](https://github.com/kako-jun/my-font-craft/issues) から報告してください。ページ最下部のフッターに表示されている `build xxxxxxx (YYYY-MM-DD)` を添えていただけると版が特定でき、調査がスムーズになります。エラー発生時のトーストメッセージにも `[build: xxxxxxx]` が付きます。
 
 ## 作者
 
-kako-jun — [llll-ll.com](https://llll-ll.com)
+kako-jun — https://llll-ll.com / https://github.com/kako-jun
 
 ## ライセンス
 
-MIT License
+[MIT License](LICENSE)
 
 テスト用フィクスチャの `tests/fixtures/fonts/` に同梱している Noto Sans CJK JP のサブセットフォントは SIL Open Font License 1.1 です（同ディレクトリの `OFL.txt` 参照）。
 
-## 作成したフォントの利用
-
-作成したフォントはあなたのものです。個人利用・商用利用ともに自由にお使いいただけます。
+サードパーティの素材（コード、フォント、画像、データ）は、それぞれのライセンスに従います。
