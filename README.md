@@ -1,5 +1,10 @@
 # MyFontCraft
 
+<p>
+  <a href="https://nostalgic.llll-ll.com"><img src="https://api.nostalgic.llll-ll.com/visit?action=increment&id=github-cc677d8a&format=image&theme=github" alt="Visitors" align="middle"></a>
+  <a href="https://nostalgic.llll-ll.com/yokoso"><img src="https://api.nostalgic.llll-ll.com/yokoso?action=get&id=github-cc677d8a&format=image" alt="Welcome" align="middle"></a>
+</p>
+
 自分だけのオリジナルフォントを作れるWebサービス。
 
 ## 特徴
